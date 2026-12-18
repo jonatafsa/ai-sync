@@ -38,6 +38,13 @@ Transforme seu celular **Android** em um microfone de **ultrabaixa latência (~1
 
 ---
 
+## Robustez de Conexão
+
+- **Leitura TCP cancel-safe (PC)**: o canal de controle roda com uma task de leitura dedicada alimentando um canal interno, então o ping de 1 s nunca interrompe a leitura no meio de um frame — sem risco de dessincronizar o protocolo.
+- **Reconexão inteligente (Android)**: erros fatais de autenticação/pareamento (não autorizado, sessão expirada, identidade inválida) param o loop de reconexão na hora, com o motivo exibido na tela; falhas transitórias de Wi-Fi reconectam automaticamente.
+- **Cancelar Reconexão**: durante a conexão/reconexão, o app mostra um botão para cancelar a tentativa.
+- **Persistência durável**: identidade do dispositivo e PCs pareados são gravados com escrita síncrona, sobrevivendo a fechamentos abruptos do app.
+
 ## Capturas de tela
 
 | PC (Windows) | Android |
