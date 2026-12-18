@@ -1,0 +1,48 @@
+[package]
+name = "ai-sync-pc"
+version = "0.1.0"
+description = "AI Sync - Ultra-low-latency encrypted Wi-Fi microphone & extensible Android-PC hub"
+authors = ["AI Sync"]
+edition = "2021"
+
+[lib]
+name = "ai_sync_pc_lib"
+crate-type = ["rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = ["tray-icon"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["full"] }
+ed25519-dalek = { version = "2", features = ["rand_core"] }
+x25519-dalek = { version = "2", features = ["static_secrets"] }
+chacha20poly1305 = "0.10"
+hkdf = "0.12"
+sha2 = "0.10"
+hmac = "0.12"
+rand = "0.8"
+base64 = "0.22"
+hex = "0.4"
+subtle = "2"
+ringbuf = "0.4"
+cpal = "0.15"
+local-ip-address = "0.6"
+hostname = "0.4"
+directories = "5"
+qrcode = "0.14"
+anyhow = "1"
+thiserror = "2"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+chrono = { version = "0.4", features = ["serde"] }
+
+[profile.release]
+strip = true
+opt-level = 3
+
+[features]
+default = ["custom-protocol"]
+custom-protocol = ["tauri/custom-protocol"]

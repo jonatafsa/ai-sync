@@ -1,0 +1,24 @@
+# Rust / Tauri
+pc/src-tauri/target/
+pc/src-tauri/gen/
+
+# Node / Vite
+pc/node_modules/
+pc/dist/
+
+# Android / Gradle
+android/.gradle/
+android/app/build/
+android/build/
+android/local.properties
+*.log
+
+# Binários e artefatos locais
+*.exe
+*.dll
+*.apk
+*.aab
+
+# Sistema
+.DS_Store
+Thumbs.db
