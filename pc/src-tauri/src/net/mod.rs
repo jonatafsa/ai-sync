@@ -188,7 +188,7 @@ async fn run_control_tcp_server(shared: Arc<ServerShared>) -> Result<()> {
     }
 }
 
-async fn read_frame(stream: &mut TcpStream) -> Result<Vec<u8>> {
+async fn read_frame<R: AsyncReadExt + Unpin>(stream: &mut R) -> Result<Vec<u8>> {
     let mut len_buf = [0u8; 4];
     stream.read_exact(&mut len_buf).await?;
     let len = u32::from_be_bytes(len_buf) as usize;
@@ -200,7 +200,7 @@ async fn read_frame(stream: &mut TcpStream) -> Result<Vec<u8>> {
     Ok(data)
 }
 
-async fn write_frame(stream: &mut TcpStream, payload: &[u8]) -> Result<()> {
+async fn write_frame<W: AsyncWriteExt + Unpin>(stream: &mut W, payload: &[u8]) -> Result<()> {
     let len = u32::try_from(payload.len())
         .map_err(|_| anyhow!("Frame too large"))?
         .to_be_bytes();
@@ -439,16 +439,35 @@ async fn handle_tcp_client(
     let enc_ready = ctrl_cipher.encrypt(&serde_json::to_vec(&ready_msg)?)?;
     write_frame(&mut stream, &enc_ready).await?;
 
-    // --- Step 5: Encrypted Control Loop (with 1s Ping/RTT) ---
+    // --- Step 5: Split TCP stream so read_frame is 100% cancel-safe (never interrupted by ping/tx) ---
+    let (mut tcp_reader, mut tcp_writer) = stream.into_split();
+    let (in_tx, mut in_rx) = mpsc::unbounded_channel::<Result<Vec<u8>>>();
+    let reader_task = tokio::spawn(async move {
+        loop {
+            match read_frame(&mut tcp_reader).await {
+                Ok(frame) => {
+                    if in_tx.send(Ok(frame)).is_err() {
+                        break;
+                    }
+                }
+                Err(e) => {
+                    let _ = in_tx.send(Err(e));
+                    break;
+                }
+            }
+        }
+    });
+
     let mut ping_interval = tokio::time::interval(Duration::from_secs(1));
     let mut last_pong_at = tokio::time::Instant::now();
 
     let loop_res: Result<()> = loop {
         tokio::select! {
-            frame_res = read_frame(&mut stream) => {
-                let enc_frame = match frame_res {
-                    Ok(f) => f,
-                    Err(e) => break Err(e),
+            maybe_frame = in_rx.recv() => {
+                let enc_frame = match maybe_frame {
+                    Some(Ok(f)) => f,
+                    Some(Err(e)) => break Err(e),
+                    None => break Ok(()),
                 };
                 let pt = ctrl_cipher.decrypt(&enc_frame)?;
                 let msg: Value = serde_json::from_slice(&pt)?;
@@ -458,7 +477,7 @@ async fn handle_tcp_client(
                         let t_us = msg.get("t_us").and_then(|v| v.as_u64()).unwrap_or(0);
                         let pong = json!({"type": "pong", "t_us": t_us});
                         let enc = ctrl_cipher.encrypt(&serde_json::to_vec(&pong)?)?;
-                        write_frame(&mut stream, &enc).await?;
+                        write_frame(&mut tcp_writer, &enc).await?;
                     }
                     "pong" => {
                         last_pong_at = tokio::time::Instant::now();
@@ -478,7 +497,7 @@ async fn handle_tcp_client(
                         let cmd = msg.get("cmd").and_then(|v| v.as_str()).unwrap_or("");
                         if let Some(reply) = shared.registry.dispatch_control(module, cmd, &msg) {
                             let enc = ctrl_cipher.encrypt(&serde_json::to_vec(&reply)?)?;
-                            write_frame(&mut stream, &enc).await?;
+                            write_frame(&mut tcp_writer, &enc).await?;
                         }
                     }
                     "disconnect" => {
@@ -491,7 +510,7 @@ async fn handle_tcp_client(
             Some(out_msg) = out_rx.recv() => {
                 let is_disc = out_msg.get("type").and_then(|v| v.as_str()) == Some("disconnect");
                 let enc = ctrl_cipher.encrypt(&serde_json::to_vec(&out_msg)?)?;
-                write_frame(&mut stream, &enc).await?;
+                write_frame(&mut tcp_writer, &enc).await?;
                 if is_disc {
                     break Ok(());
                 }
@@ -503,10 +522,12 @@ async fn handle_tcp_client(
                 }
                 let ping = json!({"type": "ping", "t_us": now_us()});
                 let enc = ctrl_cipher.encrypt(&serde_json::to_vec(&ping)?)?;
-                write_frame(&mut stream, &enc).await?;
+                write_frame(&mut tcp_writer, &enc).await?;
             }
         }
     };
+
+    reader_task.abort();
 
     // Clean up only if this session is still the active one
     let is_still_current = shared

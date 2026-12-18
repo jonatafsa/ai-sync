@@ -357,6 +357,16 @@ fun AiSyncScreen() {
                             Spacer(Modifier.width(8.dp))
                             Text("Desconectar")
                         }
+                    } else if (state.phase == ConnectionPhase.CONNECTING || state.phase == ConnectionPhase.RECONNECTING) {
+                        OutlinedButton(
+                            onClick = { sendServiceIntent(MicForegroundService.ACTION_DISCONNECT) },
+                            colors = ButtonDefaults.outlinedButtonColors(contentColor = Color(0xFFFDE68A)),
+                            shape = RoundedCornerShape(12.dp)
+                        ) {
+                            Icon(Icons.Rounded.Close, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text("Cancelar Reconexão")
+                        }
                     }
                 }
             }

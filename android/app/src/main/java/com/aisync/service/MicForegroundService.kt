@@ -244,6 +244,7 @@ class MicForegroundService : Service() {
                 (initialMode as? ConnectMode.Reconnect)?.pc
 
             while (isActive && !userRequestedDisconnect) {
+                var mySession: ActiveSession? = null
                 ServiceStateHolder.update {
                     it.copy(
                         phase = if (pairedPcForReconnect != null && it.phase == ConnectionPhase.RECONNECTING) {
@@ -277,6 +278,7 @@ class MicForegroundService : Service() {
 
                     val identity = store.getOrCreateIdentity()
                     val session = AiSyncNetwork.connectAndHandshake(identity, currentMode)
+                    mySession = session
                     activeSession = session
                     store.savePairedPc(session.pairedPc)
                     pairedPcForReconnect = session.pairedPc
@@ -320,8 +322,14 @@ class MicForegroundService : Service() {
                     runControlLoop(session)
                 } catch (e: Exception) {
                     val msg = e.message ?: "Falha na conexão Wi-Fi"
-                    // If first-time pairing failed (wrong PIN / expired QR), do not infinite-loop
-                    if (pairedPcForReconnect == null || userRequestedDisconnect) {
+                    val isFatalAuthError = msg.contains("não autorizado", ignoreCase = true) ||
+                        msg.contains("pareie novamente", ignoreCase = true) ||
+                        msg.contains("expirada", ignoreCase = true) ||
+                        msg.contains("inválid", ignoreCase = true) ||
+                        msg.contains("identidade", ignoreCase = true)
+
+                    // Stop immediately on pairing/auth errors or user disconnect so we never loop blindly
+                    if (pairedPcForReconnect == null || userRequestedDisconnect || isFatalAuthError) {
                         ServiceStateHolder.update {
                             it.copy(
                                 phase = ConnectionPhase.DISCONNECTED,
@@ -336,6 +344,7 @@ class MicForegroundService : Service() {
                         ServiceStateHolder.update {
                             it.copy(
                                 phase = ConnectionPhase.RECONNECTING,
+                                errorMessage = "Tentando reconectar: $msg",
                                 statusMessage = "Reconectando a ${pairedPcForReconnect.pcName}...",
                                 vuLevel = 0f
                             )
@@ -343,7 +352,7 @@ class MicForegroundService : Service() {
                         updateNotification()
                     }
                 } finally {
-                    cleanupActiveConnection()
+                    cleanupSession(mySession)
                 }
 
                 if (userRequestedDisconnect || pairedPcForReconnect == null) {
@@ -444,6 +453,18 @@ class MicForegroundService : Service() {
                 sendEncryptedFrame(session, json)
             } catch (_: Exception) {
             }
+        }
+    }
+
+    private fun cleanupSession(expected: ActiveSession?) {
+        if (expected == null) return
+        if (activeSession === expected) {
+            micModule.stop()
+            activeSession = null
+        }
+        try {
+            expected.socket.close()
+        } catch (_: Exception) {
         }
     }
 

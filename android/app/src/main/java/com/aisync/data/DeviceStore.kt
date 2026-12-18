@@ -45,7 +45,7 @@ class DeviceStore(context: Context) {
             return IdentityKey(AiSyncCrypto.b64Decode(existing))
         }
         val created = IdentityKey.generate()
-        prefs.edit().putString(KEY_IDENTITY_SEED, AiSyncCrypto.b64Encode(created.seed)).apply()
+        prefs.edit().putString(KEY_IDENTITY_SEED, AiSyncCrypto.b64Encode(created.seed)).commit()
         return created
     }
 
@@ -94,7 +94,7 @@ class DeviceStore(context: Context) {
                 }
             )
         }
-        prefs.edit().putString(KEY_PAIRED_PCS, arr.toString()).apply()
+        prefs.edit().putString(KEY_PAIRED_PCS, arr.toString()).commit()
     }
 
     companion object {
