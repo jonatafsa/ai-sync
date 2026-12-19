@@ -6,6 +6,7 @@ pub mod net;
 use audio::{AudioDeviceInfo, AudioSinkStatus, WasapiAudioSink};
 use crypto::{IdentityKey, PairingSession, TrustStore, TrustedDevice};
 use directories::ProjectDirs;
+use modules::gallery::GalleryModule;
 use modules::mic::{MicModule, MicTelemetry};
 use modules::{ModuleDescriptor, ModuleRegistry};
 use net::{
@@ -17,6 +18,7 @@ use qrcode::QrCode;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
@@ -26,6 +28,7 @@ use tracing::info;
 pub struct AppState {
     pub shared: Arc<ServerShared>,
     pub audio_sink: Mutex<WasapiAudioSink>,
+    pub minimize_to_tray_on_close: AtomicBool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -95,7 +98,7 @@ fn get_live_telemetry(state: State<'_, AppState>) -> (ConnectionInfo, MicTelemet
 
 #[tauri::command]
 fn start_pairing(state: State<'_, AppState>) -> Result<PairingPayloadView, String> {
-    let session = PairingSession::new(120);
+    let session = PairingSession::new(300);
     let ip = get_local_ip();
     let qr_json = json!({
         "v": 1,
@@ -208,6 +211,26 @@ fn disconnect_device(state: State<'_, AppState>) {
 }
 
 #[tauri::command]
+fn minimize_to_tray(app: AppHandle) {
+    if let Some(win) = app.get_webview_window("main") {
+        let _ = win.hide();
+    }
+}
+
+#[tauri::command]
+fn get_minimize_to_tray_on_close(state: State<'_, AppState>) -> bool {
+    state.minimize_to_tray_on_close.load(Ordering::Relaxed)
+}
+
+#[tauri::command]
+fn set_minimize_to_tray_on_close(state: State<'_, AppState>, enabled: bool) -> bool {
+    state
+        .minimize_to_tray_on_close
+        .store(enabled, Ordering::Relaxed);
+    enabled
+}
+
+#[tauri::command]
 fn open_external_url(url: String) -> Result<(), String> {
     if !url.starts_with("https://") {
         return Err("Only https URLs are permitted".into());
@@ -220,6 +243,99 @@ fn open_external_url(url: String) -> Result<(), String> {
             .map_err(|e| e.to_string())?;
     }
     Ok(())
+}
+
+#[tauri::command]
+fn gallery_list(
+    state: State<'_, AppState>,
+    offset: u64,
+    limit: u64,
+    kind: String,
+) -> Result<(), String> {
+    state
+        .shared
+        .registry
+        .gallery
+        .request_list(offset, limit, &kind)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn gallery_download(state: State<'_, AppState>, id: String) -> Result<String, String> {
+    state
+        .shared
+        .registry
+        .gallery
+        .request_download(&id)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn gallery_upload(state: State<'_, AppState>, path: String) -> Result<String, String> {
+    state
+        .shared
+        .registry
+        .gallery
+        .enqueue_upload(&path)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn gallery_cancel(state: State<'_, AppState>, transfer_id: String) {
+    state.shared.registry.gallery.cancel_transfer(&transfer_id);
+}
+
+#[tauri::command]
+fn gallery_open_folder(state: State<'_, AppState>) -> Result<String, String> {
+    let dir = state.shared.registry.gallery.downloads_dir();
+    #[cfg(target_os = "windows")]
+    {
+        std::process::Command::new("explorer")
+            .arg(&dir)
+            .spawn()
+            .map_err(|e| e.to_string())?;
+    }
+    Ok(dir.to_string_lossy().into_owned())
+}
+
+#[tauri::command]
+async fn gallery_pick_files() -> Result<Vec<String>, String> {
+    #[cfg(target_os = "windows")]
+    {
+        tokio::task::spawn_blocking(|| -> Result<Vec<String>, String> {
+            use std::os::windows::process::CommandExt;
+            const CREATE_NO_WINDOW: u32 = 0x08000000;
+            let script = r#"
+Add-Type -AssemblyName System.Windows.Forms
+$dlg = New-Object System.Windows.Forms.OpenFileDialog
+$dlg.Title = 'Selecionar arquivos para enviar ao celular'
+$dlg.Multiselect = $true
+$dlg.Filter = 'Todos os arquivos (*.*)|*.*|Imagens e Vídeos|*.jpg;*.jpeg;*.png;*.webp;*.gif;*.mp4;*.mov;*.mkv'
+if ($dlg.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {
+    $dlg.FileNames | ForEach-Object { Write-Output $_ }
+}
+"#;
+            let out = std::process::Command::new("powershell")
+                .args(["-NoProfile", "-STA", "-Command", script])
+                .creation_flags(CREATE_NO_WINDOW)
+                .output()
+                .map_err(|e| format!("Falha ao abrir seletor de arquivos: {}", e))?;
+
+            let stdout = String::from_utf8_lossy(&out.stdout);
+            let paths: Vec<String> = stdout
+                .lines()
+                .map(|l| l.trim().to_string())
+                .filter(|l| !l.is_empty())
+                .collect();
+            Ok(paths)
+        })
+        .await
+        .map_err(|e| e.to_string())?
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        Ok(Vec::new())
+    }
 }
 
 fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
@@ -251,6 +367,9 @@ fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
                 }));
             }
             "quit" => {
+                let state = app.state::<AppState>();
+                state.shared.disconnect_active();
+                std::thread::sleep(std::time::Duration::from_millis(80));
                 app.exit(0);
             }
             _ => {}
@@ -296,7 +415,8 @@ pub fn run() {
 
     let (audio_sink, audio_feeder) = WasapiAudioSink::new(15);
     let mic_module = Arc::new(MicModule::new(audio_feeder, 15));
-    let registry = Arc::new(ModuleRegistry::new(mic_module));
+    let gallery_module = Arc::new(GalleryModule::new());
+    let registry = Arc::new(ModuleRegistry::new(mic_module, gallery_module));
 
     let shared = Arc::new(ServerShared {
         identity,
@@ -317,9 +437,14 @@ pub fn run() {
         .manage(AppState {
             shared,
             audio_sink: Mutex::new(audio_sink),
+            minimize_to_tray_on_close: AtomicBool::new(true),
         })
         .setup(move |app| {
             let _ = setup_tray(app.handle());
+            net_shared
+                .registry
+                .gallery
+                .set_app_handle(app.handle().clone());
             tauri::async_runtime::spawn(async move {
                 info!("Starting AI Sync encrypted network services...");
                 start_network_services(net_shared).await;
@@ -327,10 +452,15 @@ pub fn run() {
             Ok(())
         })
         .on_window_event(|window, event| {
-            // Hide to system tray instead of killing active mic session when clicking X
             if let WindowEvent::CloseRequested { api, .. } = event {
-                let _ = window.hide();
-                api.prevent_close();
+                let state = window.state::<AppState>();
+                if state.minimize_to_tray_on_close.load(Ordering::Relaxed) {
+                    let _ = window.hide();
+                    api.prevent_close();
+                } else {
+                    state.shared.disconnect_active();
+                    std::thread::sleep(std::time::Duration::from_millis(60));
+                }
             }
         })
         .invoke_handler(tauri::generate_handler![
@@ -345,7 +475,16 @@ pub fn run() {
             refresh_audio_devices,
             revoke_device,
             disconnect_device,
+            minimize_to_tray,
+            get_minimize_to_tray_on_close,
+            set_minimize_to_tray_on_close,
             open_external_url,
+            gallery_list,
+            gallery_download,
+            gallery_upload,
+            gallery_cancel,
+            gallery_open_folder,
+            gallery_pick_files,
         ])
         .run(tauri::generate_context!())
         .expect("error while running AI Sync PC application");

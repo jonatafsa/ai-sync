@@ -53,6 +53,17 @@ App pessoal para conectar seu **Android** ao **PC Windows** via Wi-Fi com **ultr
 - [x] Compilar aplicativo Android (`android/app/build/outputs/apk/debug/app-debug.apk` 19,21 MB)
 - [x] Documentar guia rápido de uso e configuração ótima no Windows / Discord ([README.md](README.md))
 
+### Etapa 7 — Módulo Galeria & Arquivos (v1 Bidirecional)
+- [x] Especificar protocolo `gallery` bidirecional sobre canal TCP criptografado em [protocol/SPEC.md](protocol/SPEC.md)
+- [x] Implementar `GalleryModule.kt` no Android: listagem paginada via `MediaStore` (`Images` + `Video`), miniaturas JPEG ~256 px, download em chunks de 256 KiB com SHA-256 e cancelamento
+- [x] Implementar recebimento PC → Android no `GalleryModule.kt`: validação SHA-256, publicação no `MediaStore` (`Pictures/AI Sync`, `Movies/AI Sync`, `Download/AI Sync`) com resolução de colisão ` (1)`
+- [x] Configurar permissões Android (`READ_MEDIA_IMAGES`, `READ_MEDIA_VIDEO`, `READ_MEDIA_VISUAL_USER_SELECTED`, `READ_EXTERNAL_STORAGE` até API 32) + botão de permissão e indicador de transferência na `MainActivity`
+- [x] Implementar `modules/gallery.rs` no PC Rust: remontagem `.part`, verificação SHA-256, sanitização de nomes, fila por direção (1 ativa por direção), envio em chunks 256 KiB e comandos Tauri (`gallery_list`, `gallery_download`, `gallery_upload`, `gallery_cancel`, `gallery_open_folder`, `gallery_pick_files`)
+- [x] Criar testes unitários Rust de galeria (sanitização, duplicados/fora de ordem, verificação SHA-256/colisão e geração de chunks de upload)
+- [x] Criar aba **Galeria & Arquivos** na UI do PC (grade de miniaturas, filtro Fotos/Vídeos/Todos, paginação "Carregar mais", download com progresso/cancelar, área de arrastar-e-soltar + botão de envio para o celular)
+- [x] Atualizar [README.md](README.md) com guia de uso da Galeria & Arquivos
+- [x] Validar build completo final (`build-pc.ps1` e `build-android.ps1` — 100% OK)
+
 ---
 
 ## Resumo da Arquitetura

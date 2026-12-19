@@ -1,3 +1,4 @@
+pub mod gallery;
 pub mod mic;
 
 use crate::crypto::{MediaChannel, MediaHeader};
@@ -22,8 +23,8 @@ pub struct ModuleDescriptor {
     pub channel_id: Option<u8>,
 }
 
-/// Core extensibility contract: every device capability (Mic now, Camera/Gallery later)
-/// implements SyncModule so new integrations plug directly into the encrypted transport.
+/// Core extensibility contract: every device capability (Mic, Gallery, Camera)
+/// implements SyncModule so integrations plug directly into the encrypted transport.
 pub trait SyncModule: Send + Sync {
     fn descriptor(&self) -> ModuleDescriptor;
     fn handle_control(&self, cmd: &str, payload: &Value) -> Option<Value>;
@@ -59,66 +60,45 @@ impl SyncModule for CameraModuleStub {
     fn on_session_disconnected(&self) {}
 }
 
-/// Reserved contract for future Gallery / File Sync integration (Encrypted TCP stream)
-pub struct GalleryModuleStub;
-
-impl SyncModule for GalleryModuleStub {
-    fn descriptor(&self) -> ModuleDescriptor {
-        ModuleDescriptor {
-            id: "gallery".into(),
-            name: "Galeria & Arquivos".into(),
-            description: "Navegação sob demanda e transferência criptografada de fotos/arquivos pelo canal TCP (em desenvolvimento futuro).".into(),
-            status: ModuleStatus::Planned,
-            channel_id: None,
-        }
-    }
-
-    fn handle_control(&self, _cmd: &str, _payload: &Value) -> Option<Value> {
-        Some(serde_json::json!({
-            "type": "module_event",
-            "module": "gallery",
-            "event": "not_implemented"
-        }))
-    }
-
-    fn handle_media_packet(&self, _header: &MediaHeader, _payload: &[u8]) {}
-    fn on_session_connected(&self) {}
-    fn on_session_disconnected(&self) {}
-}
-
 pub struct ModuleRegistry {
     pub mic: Arc<mic::MicModule>,
+    pub gallery: Arc<gallery::GalleryModule>,
     camera: Arc<CameraModuleStub>,
-    gallery: Arc<GalleryModuleStub>,
 }
 
 impl ModuleRegistry {
-    pub fn new(mic: Arc<mic::MicModule>) -> Self {
+    pub fn new(mic: Arc<mic::MicModule>, gallery: Arc<gallery::GalleryModule>) -> Self {
         Self {
             mic,
+            gallery,
             camera: Arc::new(CameraModuleStub),
-            gallery: Arc::new(GalleryModuleStub),
         }
     }
 
     pub fn descriptors(&self) -> Vec<ModuleDescriptor> {
         vec![
             self.mic.descriptor(),
-            self.camera.descriptor(),
             self.gallery.descriptor(),
+            self.camera.descriptor(),
         ]
     }
 
     pub fn active_module_ids(&self) -> Vec<String> {
-        vec!["mic".to_string()]
+        vec!["mic".to_string(), "gallery".to_string()]
     }
 
     pub fn dispatch_control(&self, module_id: &str, cmd: &str, payload: &Value) -> Option<Value> {
         match module_id {
             "mic" => self.mic.handle_control(cmd, payload),
-            "camera" => self.camera.handle_control(cmd, payload),
             "gallery" => self.gallery.handle_control(cmd, payload),
+            "camera" => self.camera.handle_control(cmd, payload),
             _ => None,
+        }
+    }
+
+    pub fn dispatch_event(&self, module_id: &str, event: &str, payload: &Value) {
+        if module_id == "gallery" {
+            self.gallery.handle_gallery_event(event, payload);
         }
     }
 
@@ -132,13 +112,13 @@ impl ModuleRegistry {
 
     pub fn on_session_connected(&self) {
         self.mic.on_session_connected();
-        self.camera.on_session_connected();
         self.gallery.on_session_connected();
+        self.camera.on_session_connected();
     }
 
     pub fn on_session_disconnected(&self) {
         self.mic.on_session_disconnected();
-        self.camera.on_session_disconnected();
         self.gallery.on_session_disconnected();
+        self.camera.on_session_disconnected();
     }
 }

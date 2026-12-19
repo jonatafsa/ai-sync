@@ -38,6 +38,18 @@ Transforme seu celular **Android** em um microfone de **ultrabaixa latência (~1
 
 ---
 
+## Galeria & Arquivos (Bidirecional via Wi-Fi E2EE)
+
+Com o celular já pareado e conectado ao PC, você pode trocar fotos, vídeos e arquivos pela mesma sessão TCP criptografada:
+
+1. **Permitir acesso no celular:** no app Android, toque em **Permitir acesso à galeria** (suporta acesso completo ou parcial do Android 14+).
+2. **Baixar do celular para o PC:** no PC, abra a aba **Galeria & Arquivos**, filtre por *Todos / Fotos / Vídeos*, navegue pelas miniaturas e clique em **Baixar**. Os originais são verificados por SHA-256 e salvos em `Downloads\AI Sync` (use o botão **Abrir pasta de downloads**).
+3. **Enviar do PC para o celular:** clique em **Enviar arquivos para o celular** ou **arraste e solte** arquivos diretamente na aba Galeria.
+4. **Onde os arquivos recebidos ficam no Android:**
+   - **Imagens:** `Pictures/AI Sync` (aparecem na Galeria)
+   - **Vídeos:** `Movies/AI Sync` (aparecem na Galeria)
+   - **Demais arquivos (PDF, ZIP, documentos, etc.):** `Download/AI Sync` *(em Android 8–9/API 26–28, na pasta `Downloads/AI Sync` do app)*
+
 ## Robustez de Conexão
 
 - **Leitura TCP cancel-safe (PC)**: o canal de controle roda com uma task de leitura dedicada alimentando um canal interno, então o ping de 1 s nunca interrompe a leitura no meio de um frame — sem risco de dessincronizar o protocolo.
