@@ -1,0 +1,121 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>AI Sync — Seu celular como microfone Wi-Fi do PC</title>
+<meta name="description" content="AI Sync transforma seu Android em microfone Wi-Fi de ultrabaixa latência para o PC Windows, com criptografia de ponta a ponta e transferência de arquivos bidirecional.">
+<style>
+  :root{--bg:#0b0f14;--bg2:#111820;--card:#151e29;--line:#22303f;--txt:#e8eef4;--mut:#9fb0c0;--acc:#3ddc97;--acc2:#57a8ff}
+  *{margin:0;padding:0;box-sizing:border-box}
+  body{background:var(--bg);color:var(--txt);font-family:'Segoe UI',system-ui,-apple-system,sans-serif;line-height:1.6}
+  .wrap{max-width:1080px;margin:0 auto;padding:0 20px}
+  header{padding:72px 0 40px;text-align:center;background:radial-gradient(900px 420px at 50% -80px,#17351f33,transparent),radial-gradient(700px 380px at 85% 0,#12365c33,transparent)}
+  .badge{display:inline-block;border:1px solid var(--line);background:var(--bg2);color:var(--acc);padding:5px 14px;border-radius:999px;font-size:13px;margin-bottom:20px}
+  h1{font-size:clamp(36px,6vw,58px);line-height:1.12;letter-spacing:-.5px}
+  h1 span{color:var(--acc)}
+  .sub{color:var(--mut);font-size:19px;max-width:680px;margin:20px auto 30px}
+  .cta{display:flex;gap:14px;justify-content:center;flex-wrap:wrap}
+  .btn{display:inline-block;padding:14px 28px;border-radius:12px;font-weight:600;text-decoration:none;font-size:16px}
+  .btn-p{background:var(--acc);color:#06281a}
+  .btn-s{background:var(--card);color:var(--txt);border:1px solid var(--line)}
+  .btn small{display:block;font-weight:400;font-size:12px;opacity:.75}
+  .stats{display:flex;gap:14px;justify-content:center;flex-wrap:wrap;margin-top:36px}
+  .stat{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:14px 22px;min-width:150px}
+  .stat b{font-size:24px;color:var(--acc);display:block}
+  .stat span{color:var(--mut);font-size:13px}
+  section{padding:56px 0}
+  h2{font-size:30px;margin-bottom:8px}
+  .lead{color:var(--mut);margin-bottom:28px;max-width:720px}
+  .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:16px}
+  .feat{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:22px}
+  .feat h3{font-size:17px;margin-bottom:8px}
+  .feat p{color:var(--mut);font-size:15px}
+  .feat .ico{font-size:22px;margin-bottom:10px}
+  .shots{display:grid;grid-template-columns:1.4fr 1fr;gap:16px}
+  .shots figure{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:12px}
+  .shots img{width:100%;border-radius:10px;display:block}
+  .shots figcaption{color:var(--mut);font-size:13px;text-align:center;padding-top:10px}
+  @media(max-width:700px){.shots{grid-template-columns:1fr}}
+  .steps{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:16px}
+  .step{background:var(--bg2);border:1px solid var(--line);border-radius:16px;padding:22px}
+  .step b{color:var(--acc);font-size:14px;text-transform:uppercase;letter-spacing:.5px}
+  .step p{color:var(--mut);font-size:15px;margin-top:6px}
+  .story{background:linear-gradient(135deg,#10241a,#0e1c2c);border:1px solid var(--line);border-radius:20px;padding:36px}
+  .story p{color:#cfe0d8;font-size:17px}
+  footer{border-top:1px solid var(--line);padding:32px 0;text-align:center;color:var(--mut);font-size:14px}
+  footer a{color:var(--acc2);text-decoration:none}
+  code{background:#0d141d;border:1px solid var(--line);padding:1px 6px;border-radius:6px;font-size:14px;color:#cfe6ff}
+</style>
+</head>
+<body>
+<header>
+  <div class="wrap">
+    <div class="badge">v0.2.0 · código aberto · MIT</div>
+    <h1>Seu celular virou o <span>microfone Wi-Fi</span> do seu PC</h1>
+    <p class="sub">O AI Sync conecta o Android ao Windows pela rede local com latência de 18–35 ms, criptografia de ponta a ponta — e agora também transfere fotos, vídeos e arquivos nos dois sentidos.</p>
+    <div class="cta">
+      <a class="btn btn-p" href="https://github.com/jonatafsa/ai-sync/releases/download/v0.2.0/ai-sync-pc.exe">Baixar para Windows<small>ai-sync-pc.exe · 8,6 MB</small></a>
+      <a class="btn btn-s" href="https://github.com/jonatafsa/ai-sync/releases/download/v0.2.0/ai-sync-android.apk">Baixar para Android<small>ai-sync-android.apk · 19,4 MB</small></a>
+    </div>
+    <div class="stats">
+      <div class="stat"><b>18–35 ms</b><span>latência total</span></div>
+      <div class="stat"><b>48 kHz</b><span>áudio PCM16</span></div>
+      <div class="stat"><b>E2EE</b><span>ChaCha20-Poly1305</span></div>
+      <div class="stat"><b>0%</b><span>perda de pacotes típica</span></div>
+    </div>
+  </div>
+</header>
+
+<section>
+  <div class="wrap">
+    <div class="shots">
+      <figure><img src="screenshots/pc.png" alt="AI Sync no PC Windows"><figcaption>PC Windows — painel de controle e métricas ao vivo</figcaption></figure>
+      <figure><img src="screenshots/android.png" alt="AI Sync no Android"><figcaption>Android — pareamento e transmissão</figcaption></figure>
+    </div>
+  </div>
+</section>
+
+<section style="padding-top:0">
+  <div class="wrap">
+    <h2>O que ele faz</h2>
+    <p class="lead">Dois módulos, uma única conexão segura entre o celular e o computador.</p>
+    <div class="grid">
+      <div class="feat"><div class="ico">🎙️</div><h3>Microfone Wi-Fi</h3><p>Use o celular como microfone no Discord, em jogos, reuniões e gravações. Captura em 48 kHz com supressão de ruído e cancelamento de eco, jitter buffer adaptativo e saída WASAPI de baixa latência via VB-Cable.</p></div>
+      <div class="feat"><div class="ico">🖼️</div><h3>Galeria &amp; Arquivos</h3><p>Baixe fotos e vídeos do celular para o PC e envie arquivos do PC para o celular — com miniaturas, filtros, progresso por transferência e verificação SHA-256 de cada arquivo.</p></div>
+      <div class="feat"><div class="ico">🔐</div><h3>Criptografia de ponta a ponta</h3><p>Pareamento por QR Code ou PIN, identidade Ed25519, troca de chaves X25519 com forward secrecy e dados selados com ChaCha20-Poly1305. Nada sai da sua rede local.</p></div>
+      <div class="feat"><div class="ico">⚡</div><h3>Reconexão inteligente</h3><p>Caiu o Wi-Fi? Ele reconecta sozinho. Erro de autenticação? Para na hora e explica o motivo. O áudio continua mesmo com a tela do celular bloqueada.</p></div>
+    </div>
+  </div>
+</section>
+
+<section style="padding-top:0">
+  <div class="wrap">
+    <h2>Como começar</h2>
+    <p class="lead">Menos de dois minutos, sem criar conta e sem nuvem.</p>
+    <div class="steps">
+      <div class="step"><b>1 · Instale o VB-Cable</b><p>No PC, instale o <a href="https://vb-audio.com/Cable/" style="color:var(--acc2)">VB-Cable</a> como Administrador — é o microfone virtual que os programas enxergam.</p></div>
+      <div class="step"><b>2 · Abra o AI Sync no PC</b><p>Execute o <code>ai-sync-pc.exe</code>. Ele mostra o QR Code de pareamento.</p></div>
+      <div class="step"><b>3 · Pareie o celular</b><p>Instale o APK no Android, escaneie o QR Code (ou digite o PIN) e pronto: fale no celular e o PC escuta.</p></div>
+      <div class="step"><b>4 · Troque arquivos</b><p>Na aba Galeria &amp; Arquivos do PC, baixe as fotos do celular ou arraste arquivos para enviar ao telefone.</p></div>
+    </div>
+  </div>
+</section>
+
+<section style="padding-top:0">
+  <div class="wrap">
+    <div class="story">
+      <h2 style="margin-bottom:12px">Feito em 30 minutos — com IA</h2>
+      <p>O AI Sync nasceu de uma vontade simples: usar o celular como microfone do PC. A primeira versão foi construída em 30 minutos com ajuda de IA — Rust + Tauri no Windows, Kotlin no Android e um protocolo criptográfico próprio (<code>AISYNC-1</code>) com vetores de teste validados bit a bit entre as duas plataformas. No dia seguinte ganhou robustez de reconexão; depois, o módulo de galeria bidirecional. Todo o código está aberto no GitHub.</p>
+    </div>
+  </div>
+</section>
+
+<footer>
+  <div class="wrap">
+    AI Sync · por <a href="https://github.com/jonatafsa">Jonata Santos</a> · <a href="https://github.com/jonatafsa/ai-sync">Código-fonte no GitHub</a> · Licença MIT<br>
+    Requer Windows 10/11, Android 8+ e o VB-Cable instalado no PC.
+  </div>
+</footer>
+</body>
+</html>
