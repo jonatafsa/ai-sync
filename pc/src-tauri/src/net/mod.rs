@@ -75,12 +75,16 @@ impl ServerShared {
             "type": "disconnect",
             "reason": "pc_requested"
         }));
-        if let Ok(mut tx) = self.outbound_tx.lock() {
-            *tx = None;
-        }
         if let Ok(mut media) = self.active_media.lock() {
             *media = None;
         }
+        if let Ok(mut tx) = self.outbound_tx.lock() {
+            *tx = None;
+        }
+        if let Ok(mut conn) = self.connection.lock() {
+            *conn = ConnectionInfo::default();
+        }
+        self.registry.on_session_disconnected();
     }
 }
 
@@ -92,6 +96,33 @@ pub fn now_us() -> u64 {
 }
 
 pub fn get_local_ip() -> String {
+    // Prefer real LAN IPv4 (192.168.x.x, 10.x.x.x, 172.16-31.x.x) and ignore Bluetooth/APIPA 169.254.x.x
+    if let Ok(ifaces) = local_ip_address::list_afinet_netifas() {
+        let mut fallback_v4: Option<std::net::Ipv4Addr> = None;
+        for (name, ip) in ifaces {
+            if let std::net::IpAddr::V4(v4) = ip {
+                if v4.is_loopback() || v4.is_link_local() {
+                    continue;
+                }
+                let lname = name.to_lowercase();
+                if lname.contains("bluetooth") || lname.contains("vethernet") || lname.contains("wsl") {
+                    if fallback_v4.is_none() {
+                        fallback_v4 = Some(v4);
+                    }
+                    continue;
+                }
+                if v4.is_private() {
+                    return v4.to_string();
+                }
+                if fallback_v4.is_none() {
+                    fallback_v4 = Some(v4);
+                }
+            }
+        }
+        if let Some(v4) = fallback_v4 {
+            return v4.to_string();
+        }
+    }
     local_ip_address::local_ip()
         .map(|ip| ip.to_string())
         .unwrap_or_else(|_| "127.0.0.1".to_string())
@@ -401,11 +432,19 @@ async fn handle_tcp_client(
         *media = Some(MediaCipher::new(keys.session_id, &keys.k_media_c2s));
     }
 
+    // Replace any previous active session cleanly (telling old session to close if still open)
     let (out_tx, mut out_rx) = mpsc::unbounded_channel::<Value>();
     {
         let mut guard = shared.outbound_tx.lock().unwrap();
+        if let Some(prev_tx) = guard.take() {
+            let _ = prev_tx.send(json!({
+                "type": "disconnect",
+                "reason": "replaced_by_new_session"
+            }));
+        }
         *guard = Some(out_tx.clone());
     }
+    shared.registry.gallery.attach_sender(out_tx.clone());
 
     {
         let mut conn = shared.connection.lock().unwrap();
@@ -500,6 +539,11 @@ async fn handle_tcp_client(
                             write_frame(&mut tcp_writer, &enc).await?;
                         }
                     }
+                    "module_event" => {
+                        let module = msg.get("module").and_then(|v| v.as_str()).unwrap_or("");
+                        let event = msg.get("event").and_then(|v| v.as_str()).unwrap_or("");
+                        shared.registry.dispatch_event(module, event, &msg);
+                    }
                     "disconnect" => {
                         info!("Client requested clean disconnect");
                         break Ok(());
@@ -516,8 +560,8 @@ async fn handle_tcp_client(
                 }
             }
             _ = ping_interval.tick() => {
-                if last_pong_at.elapsed() > Duration::from_secs(12) {
-                    warn!("Session {} timed out (no heartbeat)", session_id_hex);
+                if last_pong_at.elapsed() > Duration::from_secs(4) {
+                    warn!("Session {} timed out (no heartbeat for 4s)", session_id_hex);
                     break Ok(());
                 }
                 let ping = json!({"type": "ping", "t_us": now_us()});

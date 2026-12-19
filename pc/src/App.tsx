@@ -1,12 +1,9 @@
-import React, { useEffect, useState, useCallback } from "react";
+import React, { useEffect, useState, useCallback, useMemo } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import {
   Mic,
   MicOff,
   QrCode,
-  ShieldCheck,
-  Wifi,
-  WifiOff,
   Volume2,
   RefreshCw,
   Trash2,
@@ -16,9 +13,12 @@ import {
   CheckCircle2,
   ExternalLink,
   Smartphone,
-  Activity,
+  SlidersHorizontal,
+  PhoneOff,
+  MoreHorizontal,
   X,
-  Power,
+  AudioWaveform,
+  Minimize2,
 } from "lucide-react";
 import type {
   ConnectionInfo,
@@ -26,6 +26,7 @@ import type {
   MicTelemetry,
   PairingPayloadView,
 } from "./types";
+import GalleryTab from "./components/GalleryTab";
 
 const LATENCY_PROFILES = [
   { ms: 10, label: "Ultra-Baixa", desc: "10 ms • Wi-Fi 5GHz" },
@@ -33,12 +34,36 @@ const LATENCY_PROFILES = [
   { ms: 40, label: "Estável", desc: "40 ms • Wi-Fi fraco" },
 ];
 
+const WAVE_BARS = 52;
+
+type NavSection = "mic" | "gallery" | "devices" | "settings";
+
+function getInitials(name: string | null): string {
+  if (!name) return "";
+  const parts = name.trim().split(/\s+/).filter(Boolean);
+  if (parts.length >= 2) {
+    return (parts[0][0] + parts[1][0]).toUpperCase();
+  }
+  return name.slice(0, 2).toUpperCase();
+}
+
+function formatTimer(secs: number): string {
+  const h = Math.floor(secs / 3600);
+  const m = Math.floor((secs % 3600) / 60);
+  const s = secs % 60;
+  return [h, m, s].map((v) => v.toString().padStart(2, "0")).join(":");
+}
+
 export default function App() {
   const [snapshot, setSnapshot] = useState<DashboardSnapshot | null>(null);
+  const [section, setSection] = useState<NavSection>("mic");
   const [pairing, setPairing] = useState<PairingPayloadView | null>(null);
   const [pairingLeft, setPairingLeft] = useState<number>(0);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [refreshingDevices, setRefreshingDevices] = useState(false);
+  const [sessionSecs, setSessionSecs] = useState<number>(0);
+  const [waveTick, setWaveTick] = useState<number>(0);
+  const [minimizeOnClose, setMinimizeOnClose] = useState<boolean>(true);
 
   const loadSnapshot = useCallback(async () => {
     try {
@@ -51,15 +76,17 @@ export default function App() {
 
   useEffect(() => {
     loadSnapshot();
-    // 60ms live telemetry poll for silky smooth VU meter & RTT updates
+    invoke<boolean>("get_minimize_to_tray_on_close")
+      .then(setMinimizeOnClose)
+      .catch(() => {});
     const fastTimer = setInterval(async () => {
       try {
         const [conn, mic] = await invoke<[ConnectionInfo, MicTelemetry]>(
           "get_live_telemetry"
         );
+        setWaveTick((t) => (t + 1) % 10000);
         setSnapshot((prev) => {
           if (!prev) return prev;
-          // Auto-close pairing modal if device just connected!
           if (!prev.connection.connected && conn.connected) {
             setPairing(null);
             loadSnapshot();
@@ -69,15 +96,25 @@ export default function App() {
       } catch {
         // ignore transient poll error
       }
-    }, 60);
+    }, 65);
 
-    // Periodic full refresh (trusted devices, local IP)
     const slowTimer = setInterval(loadSnapshot, 4000);
     return () => {
       clearInterval(fastTimer);
       clearInterval(slowTimer);
     };
   }, [loadSnapshot]);
+
+  // Live call duration timer
+  const isConnected = snapshot?.connection.connected ?? false;
+  useEffect(() => {
+    if (!isConnected) {
+      setSessionSecs(0);
+      return;
+    }
+    const t = setInterval(() => setSessionSecs((s) => s + 1), 1000);
+    return () => clearInterval(t);
+  }, [isConnected]);
 
   // Countdown timer for active QR pairing modal
   useEffect(() => {
@@ -129,9 +166,7 @@ export default function App() {
   const handleLatencyChange = async (ms: number) => {
     await invoke("set_latency_profile", { latencyMs: ms });
     setSnapshot((prev) =>
-      prev
-        ? { ...prev, mic: { ...prev.mic, target_latency_ms: ms } }
-        : prev
+      prev ? { ...prev, mic: { ...prev.mic, target_latency_ms: ms } } : prev
     );
   };
 
@@ -177,415 +212,501 @@ export default function App() {
     await loadSnapshot();
   };
 
+  // Symmetrical animated waveform bar heights reacting to mic VU
+  const vuLevel = snapshot?.mic.vu_level ?? 0;
+  const isMuted = snapshot?.mic.muted ?? false;
+  const waveHeights = useMemo(() => {
+    const mid = (WAVE_BARS - 1) / 2;
+    return Array.from({ length: WAVE_BARS }, (_, i) => {
+      const dist = Math.abs(i - mid) / mid; // 0 center .. 1 edges
+      const envelope = Math.pow(1 - dist * 0.88, 1.5);
+      if (!isConnected || isMuted) {
+        return Math.round(6 + envelope * 6);
+      }
+      const waveA = Math.sin(waveTick * 0.45 + i * 0.55) * 0.5 + 0.5;
+      const waveB = Math.cos(waveTick * 0.28 - i * 0.9) * 0.5 + 0.5;
+      const energy = Math.max(0.08, Math.min(1, vuLevel * 1.35 + 0.06));
+      const h = 8 + envelope * energy * (30 + waveA * 44 + waveB * 26);
+      return Math.min(104, Math.max(6, Math.round(h)));
+    });
+  }, [waveTick, vuLevel, isConnected, isMuted]);
+
   if (!snapshot) {
     return (
-      <div className="app-shell">
-        <div className="card" style={{ alignItems: "center", padding: 40 }}>
-          Carregando motor de áudio seguro AI Sync...
-        </div>
+      <div className="desktop-layout" style={{ alignItems: "center", justifyContent: "center" }}>
+        <p style={{ color: "var(--text-muted)" }}>Carregando AI Sync...</p>
       </div>
     );
   }
 
   const { connection, mic, audio } = snapshot;
-  const vuPct = Math.min(100, Math.round(mic.vu_level * 100));
-  const peakPct = Math.min(100, Math.round(mic.peak_level * 100));
+
+  const sectionTitle =
+    section === "mic"
+      ? "Chamada de voz"
+      : section === "gallery"
+      ? "Galeria & Arquivos"
+      : section === "devices"
+      ? "Dispositivos & Pareamento"
+      : "Ajustes de Áudio";
 
   return (
-    <div className="app-shell">
-      {/* Top Bar */}
-      <header className="topbar">
-        <div className="brand">
-          <div className="brand-icon">
-            <Mic size={22} />
-          </div>
-          <div>
-            <h1>AI Sync</h1>
-            <div className="brand-sub">
-              <span>{snapshot.pc_name}</span>
-              <span>•</span>
-              <span className="mono">
-                {snapshot.local_ip}:{snapshot.tcp_port}
-              </span>
-            </div>
-          </div>
+    <div className="desktop-layout">
+      {/* Slim Left Sidebar */}
+      <aside className="sidebar">
+        <div className="sidebar-logo" title="AI Sync">
+          <AudioWaveform size={22} />
         </div>
 
-        <div className="topbar-actions">
-          {connection.connected ? (
-            <span className="pill pill-green" title={connection.cipher_suite}>
-              <ShieldCheck size={14} />
-              E2EE • {connection.device_name}
-            </span>
-          ) : (
-            <span className="pill pill-muted">
-              <WifiOff size={14} />
-              Aguardando Android
-            </span>
-          )}
-
-          {connection.connected && (
-            <button
-              className="btn btn-danger"
-              onClick={handleDisconnect}
-              title="Desconectar celular"
-            >
-              <Power size={15} />
-              Desconectar
-            </button>
-          )}
-
-          <button className="btn btn-primary" onClick={handleOpenPairing}>
-            <QrCode size={16} />
-            Parear Celular
-          </button>
-        </div>
-      </header>
-
-      {errorMsg && (
-        <div className="banner banner-warn">
-          <AlertTriangle size={16} style={{ flexShrink: 0, marginTop: 1 }} />
-          <span style={{ flex: 1 }}>{errorMsg}</span>
+        <nav className="sidebar-nav">
           <button
-            className="btn btn-secondary"
-            style={{ padding: "4px 8px" }}
-            onClick={() => setErrorMsg(null)}
+            className={`side-btn ${section === "mic" ? "active" : ""}`}
+            onClick={() => setSection("mic")}
+            title="Microfone ao vivo"
           >
-            <X size={14} />
+            <Mic size={20} />
           </button>
-        </div>
-      )}
+          <button
+            className={`side-btn ${section === "gallery" ? "active" : ""}`}
+            onClick={() => setSection("gallery")}
+            title="Galeria & Arquivos"
+          >
+            <Image size={20} />
+          </button>
+          <button
+            className={`side-btn ${section === "devices" ? "active" : ""}`}
+            onClick={() => setSection("devices")}
+            title="Dispositivos & Pareamento"
+          >
+            <Smartphone size={20} />
+          </button>
+          <button
+            className={`side-btn ${section === "settings" ? "active" : ""}`}
+            onClick={() => setSection("settings")}
+            title="Ajustes de Áudio & VB-Cable"
+          >
+            <SlidersHorizontal size={20} />
+          </button>
+        </nav>
 
-      {/* Main 2-Column Dashboard */}
-      <div className="grid-main">
-        {/* Left: Real-time Microphone Control & Telemetry */}
-        <section className="card">
-          <div className="card-header">
-            <div className="card-title">
-              <Activity size={17} color="#38bdf8" />
-              Microfone em Tempo Real
-            </div>
-            <span
-              className={`pill ${
-                mic.streaming && !mic.muted
-                  ? "pill-green"
-                  : mic.muted
-                  ? "pill-amber"
-                  : "pill-muted"
-              }`}
-            >
-              {mic.muted
-                ? "Mutado"
-                : mic.streaming
-                ? "Transmitindo 48 kHz"
-                : connection.connected
-                ? "Conectado (em espera)"
-                : "Offline"}
+        <button
+          className="side-btn"
+          onClick={handleOpenPairing}
+          title="Parear novo celular (QR Code)"
+        >
+          <QrCode size={19} />
+        </button>
+      </aside>
+
+      {/* Main Content Area */}
+      <main className="main-area">
+        <header className="header-bar">
+          <div className="header-left">
+            <span className="header-title">{sectionTitle}</span>
+            <span className="stat-label mono">
+              {snapshot.local_ip}:{snapshot.tcp_port}
             </span>
           </div>
 
-          {/* Live VU Meter */}
-          <div className="vu-wrapper">
-            <div className="vu-header">
-              <span>Nível de Entrada (Voz)</span>
-              <span className="mono">{mic.muted ? "MUTE" : `${vuPct}%`}</span>
-            </div>
-            <div className="vu-track">
-              <div
-                className="vu-fill"
-                style={{ width: `${mic.muted ? 0 : vuPct}%` }}
-              />
-              {!mic.muted && peakPct > 2 && (
-                <div
-                  className="vu-peak"
-                  style={{ left: `calc(${peakPct}% - 3px)` }}
-                />
-              )}
-            </div>
-          </div>
-
-          {/* Mute + Output Gain */}
-          <div className="controls-row">
+          <div className="header-right">
+            <span className={`live-pill ${connection.connected ? "online" : ""}`}>
+              <span className="live-dot" />
+              {connection.connected ? "Ao vivo" : "Offline"}
+            </span>
+            <span className="session-timer">{formatTimer(sessionSecs)}</span>
             <button
-              className={`btn ${
-                mic.muted ? "btn-mute-active" : "btn-mute-live"
-              }`}
-              style={{ minWidth: 155, padding: "11px 18px" }}
-              onClick={handleToggleMute}
+              className="btn btn-secondary"
+              style={{ padding: "6px 10px" }}
+              onClick={() => invoke("minimize_to_tray")}
+              title="Minimizar para a bandeja do sistema (Tray)"
             >
-              {mic.muted ? <MicOff size={17} /> : <Mic size={17} />}
-              {mic.muted ? "Desmutar Mic" : "Mutar Mic"}
+              <Minimize2 size={14} />
+              Bandeja
             </button>
+          </div>
+        </header>
 
-            <div className="slider-group">
-              <div className="slider-label">
-                <span>Ganho de Saída (Soft-Limiter ativo)</span>
-                <strong className="mono">{Math.round(mic.gain * 100)}%</strong>
-              </div>
-              <input
-                type="range"
-                min={0}
-                max={2.5}
-                step={0.05}
-                value={mic.gain}
-                onChange={(e) => handleGainChange(parseFloat(e.target.value))}
+        {errorMsg && (
+          <div className="banner banner-warn">
+            <AlertTriangle size={16} style={{ flexShrink: 0, marginTop: 1 }} />
+            <span style={{ flex: 1 }}>{errorMsg}</span>
+            <button
+              className="btn btn-secondary"
+              style={{ padding: "4px 8px" }}
+              onClick={() => setErrorMsg(null)}
+            >
+              <X size={14} />
+            </button>
+          </div>
+        )}
+
+        {/* SECTION 1: Voice Call / Live Mic Stage (matches Image 1!) */}
+        {section === "mic" && (
+          <section className="voice-stage">
+            <div className="avatar-wrap">
+              <div
+                className="avatar-halo"
+                style={{
+                  opacity: connection.connected && !mic.muted ? 0.45 + mic.vu_level * 0.55 : 0,
+                  transform: `scale(${1 + mic.vu_level * 0.32})`,
+                }}
               />
-            </div>
-          </div>
-
-          {/* Latency Profile */}
-          <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
-            <span className="stat-label">
-              Perfil de Latência do Buffer (Jitter Buffer)
-            </span>
-            <div className="latency-pills">
-              {LATENCY_PROFILES.map((p) => (
-                <button
-                  key={p.ms}
-                  className={`latency-btn ${
-                    mic.target_latency_ms === p.ms ? "active" : ""
-                  }`}
-                  onClick={() => handleLatencyChange(p.ms)}
-                >
-                  <strong>{p.label}</strong>
-                  <span>{p.desc}</span>
-                </button>
-              ))}
-            </div>
-          </div>
-
-          {/* Live Telemetry */}
-          <div className="telemetry-grid">
-            <div className="stat-box">
-              <span className="stat-label">Ping Wi-Fi (RTT)</span>
-              <span className="stat-value">
-                {connection.connected ? `${connection.rtt_ms.toFixed(1)} ms` : "—"}
-              </span>
-            </div>
-            <div className="stat-box">
-              <span className="stat-label">Jitter</span>
-              <span className="stat-value">
-                {mic.streaming ? `${mic.jitter_ms.toFixed(1)} ms` : "—"}
-              </span>
-            </div>
-            <div className="stat-box">
-              <span className="stat-label">Buffer Atual</span>
-              <span className="stat-value">{mic.buffer_ms.toFixed(1)} ms</span>
-            </div>
-            <div className="stat-box">
-              <span className="stat-label">Perda Pacotes</span>
-              <span className="stat-value">
-                {mic.packet_loss_pct.toFixed(2)}%
-              </span>
-            </div>
-          </div>
-        </section>
-
-        {/* Right Column: Virtual Cable Audio Output + Trusted Devices */}
-        <div style={{ display: "flex", flexDirection: "column", gap: 18 }}>
-          {/* Audio Output / VB-Cable Card */}
-          <section className="card">
-            <div className="card-header">
-              <div className="card-title">
-                <Volume2 size={17} color="#38bdf8" />
-                Saída de Áudio (Microfone Virtual)
+              <div className={`avatar-circle ${connection.connected ? "" : "offline"}`}>
+                {connection.connected ? (
+                  getInitials(connection.device_name)
+                ) : (
+                  <Smartphone size={36} />
+                )}
               </div>
+            </div>
+
+            <div className="stage-identity">
+              <h2>
+                {connection.connected
+                  ? connection.device_name
+                  : "Aguardando celular Android"}
+              </h2>
+              <p>
+                {connection.connected
+                  ? `Criptografia E2EE • Ping ${connection.rtt_ms.toFixed(1)} ms • Jitter ${mic.jitter_ms.toFixed(1)} ms • 48 kHz`
+                  : "Abra o AI Sync no celular ou clique no botão azul para parear via QR Code"}
+              </p>
+            </div>
+
+            {/* Real-Time Symmetrical Waveform Visualizer */}
+            <div className="waveform-box" aria-label="Visualizador de áudio">
+              {waveHeights.map((h, i) => {
+                const isEdge = i < 11 || i > WAVE_BARS - 12;
+                return (
+                  <div
+                    key={i}
+                    className={`wave-bar ${isEdge ? "edge" : ""} ${
+                      !connection.connected || mic.muted ? "muted" : ""
+                    }`}
+                    style={{ height: `${h}px` }}
+                  />
+                );
+              })}
+            </div>
+
+            {/* Circular Action Dock */}
+            <div className="action-dock">
               <button
-                className="btn btn-secondary"
-                style={{ padding: "6px 10px" }}
-                onClick={handleRefreshDevices}
-                disabled={refreshingDevices}
-                title="Atualizar dispositivos de áudio"
+                className={`dock-btn ${mic.muted ? "mic-muted" : "mic-live"}`}
+                onClick={handleToggleMute}
+                title={mic.muted ? "Desmutar microfone" : "Mutar microfone"}
               >
-                <RefreshCw size={14} />
+                {mic.muted ? <MicOff size={24} /> : <Mic size={24} />}
+              </button>
+
+              <button
+                className="dock-btn"
+                disabled
+                title="Câmera / Webcam (Em desenvolvimento futuro)"
+              >
+                <Camera size={21} />
+              </button>
+
+              <button
+                className="dock-btn"
+                onClick={() => setSection("gallery")}
+                title="Abrir Galeria & Arquivos"
+              >
+                <Image size={21} />
+              </button>
+
+              {connection.connected ? (
+                <button
+                  className="dock-btn hangup"
+                  onClick={handleDisconnect}
+                  title="Desconectar celular"
+                >
+                  <PhoneOff size={22} />
+                </button>
+              ) : (
+                <button
+                  className="dock-btn pair-cta"
+                  onClick={handleOpenPairing}
+                  title="Parear celular (QR Code / PIN)"
+                >
+                  <QrCode size={22} />
+                </button>
+              )}
+
+              <button
+                className="dock-btn"
+                onClick={() => setSection("settings")}
+                title="Ajustes de Áudio, Ganho e Cabo Virtual"
+              >
+                <MoreHorizontal size={22} />
               </button>
             </div>
 
-            <select
-              className="select-input"
-              value={audio.active_device ?? ""}
-              onChange={(e) => handleDeviceSelect(e.target.value)}
+            {/* Bottom Microfone Status Check Pill */}
+            <button
+              className="mic-status-pill"
+              onClick={() => setSection("settings")}
             >
-              {snapshot.devices.map((dev) => (
-                <option key={dev.name} value={dev.name}>
-                  {dev.is_virtual_cable ? "★ [Virtual] " : ""}
-                  {dev.name} ({dev.sample_rate} Hz)
-                </option>
-              ))}
-            </select>
-
-            {audio.vb_cable_installed ? (
-              audio.is_virtual_cable && audio.is_optimal_rate ? (
-                <div className="banner banner-ok">
-                  <CheckCircle2
-                    size={16}
-                    style={{ flexShrink: 0, marginTop: 1 }}
-                  />
-                  <div>
-                    <strong>Cabo Virtual pronto em 48 kHz!</strong> No Discord,
-                    selecione <strong>CABLE Output</strong> como dispositivo de
-                    entrada. Dica: no <em>VBCABLE Control Panel</em>, reduza{" "}
-                    <em>Max Latency</em> para <strong>1024 ou 1536 smp</strong>{" "}
-                    para delay mínimo.
-                  </div>
-                </div>
+              {audio.is_virtual_cable ? (
+                <CheckCircle2 size={16} color="#22c55e" />
               ) : (
-                <div className="banner banner-info">
-                  <AlertTriangle
-                    size={16}
-                    style={{ flexShrink: 0, marginTop: 1 }}
-                  />
-                  <div>
-                    {audio.is_virtual_cable ? (
-                      <>
-                        Dispositivo em <strong>{audio.device_sample_rate} Hz</strong>.
-                        Reamostragem em tempo real ativa — mude para{" "}
-                        <strong>48000 Hz</strong> nas propriedades de som do
-                        Windows para latência zero.
-                      </>
-                    ) : (
-                      <>
-                        VB-Cable detectado! Selecione{" "}
-                        <strong>CABLE Input</strong> acima para enviar a voz ao
-                        Discord (ou deixe seu fone para testar o som agora).
-                      </>
-                    )}
-                  </div>
-                </div>
-              )
-            ) : (
-              <div className="banner banner-warn">
-                <AlertTriangle
-                  size={16}
-                  style={{ flexShrink: 0, marginTop: 1 }}
-                />
-                <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-                  <span>
-                    <strong>VB-Cable não detectado.</strong> Para o Discord ver
-                    seu celular como microfone (sem quebrar anti-cheat), instale
-                    o driver gratuito VB-Cable e clique em atualizar.
-                  </span>
-                  <button
-                    className="btn btn-secondary"
-                    style={{ alignSelf: "flex-start", padding: "6px 12px" }}
-                    onClick={() =>
-                      invoke("open_external_url", {
-                        url: "https://vb-audio.com/Cable/",
-                      })
-                    }
-                  >
-                    <ExternalLink size={14} />
-                    Baixar VB-Cable Oficial
-                  </button>
-                </div>
-              </div>
-            )}
-          </section>
-
-          {/* Trusted Paired Devices */}
-          <section className="card">
-            <div className="card-header">
-              <div className="card-title">
-                <Smartphone size={17} color="#818cf8" />
-                Celulares Pareados (Ed25519)
-              </div>
-              <span className="pill pill-muted">
-                {snapshot.trusted_devices.length}
+                <AlertTriangle size={16} color="#f59e0b" />
+              )}
+              <span>
+                Microfone: <strong>AI Sync</strong> (
+                {audio.active_device ?? "Nenhum dispositivo"} •{" "}
+                {Math.round(audio.device_sample_rate / 1000)} kHz)
               </span>
-            </div>
-
-            {snapshot.trusted_devices.length === 0 ? (
-              <p style={{ fontSize: 12, color: "var(--text-muted)" }}>
-                Nenhum celular pareado ainda. Clique em{" "}
-                <strong>Parear Celular</strong> e escaneie o QR Code no app
-                Android.
-              </p>
-            ) : (
-              <div className="device-list">
-                {snapshot.trusted_devices.map((dev) => {
-                  const isOnline =
-                    connection.connected &&
-                    connection.device_id === dev.device_id;
-                  return (
-                    <div className="device-row" key={dev.device_id}>
-                      <div className="device-meta">
-                        <strong>
-                          {dev.name}{" "}
-                          {isOnline && (
-                            <span
-                              style={{ color: "#4ade80", fontSize: 11 }}
-                            >
-                              • Online
-                            </span>
-                          )}
-                        </strong>
-                        <span>ID: {dev.device_id}</span>
-                      </div>
-                      <button
-                        className="btn btn-danger"
-                        style={{ padding: "6px 10px" }}
-                        onClick={() => handleRevoke(dev.device_id)}
-                        title="Revogar acesso deste dispositivo"
-                      >
-                        <Trash2 size={14} />
-                      </button>
-                    </div>
-                  );
-                })}
-              </div>
-            )}
+            </button>
           </section>
-        </div>
-      </div>
+        )}
 
-      {/* Modular Hub Section (Future Extensibility) */}
-      <section className="card">
-        <div className="card-header">
-          <div className="card-title">
-            <Wifi size={17} color="#38bdf8" />
-            Módulos do AI Sync (Arquitetura Extensível)
-          </div>
-          <span className="stat-label mono">
-            ID PC: {snapshot.pc_fingerprint} • ChaCha20-Poly1305
-          </span>
-        </div>
+        {/* SECTION 2: Galeria & Arquivos */}
+        {section === "gallery" && (
+          <GalleryTab
+            connected={connection.connected}
+            deviceName={connection.device_name}
+          />
+        )}
 
-        <div className="modules-grid">
-          {snapshot.modules.map((m) => (
-            <div
-              key={m.id}
-              className={`module-card ${m.status === "active" ? "active" : ""}`}
-            >
-              <div className="module-top">
-                <div className="card-title" style={{ fontSize: 13 }}>
-                  {m.id === "mic" && <Mic size={15} color="#38bdf8" />}
-                  {m.id === "camera" && <Camera size={15} color="#818cf8" />}
-                  {m.id === "gallery" && <Image size={15} color="#818cf8" />}
-                  {m.name}
+        {/* SECTION 3: Dispositivos Pareados */}
+        {section === "devices" && (
+          <div className="grid-two">
+            <section className="card">
+              <div className="card-header">
+                <div className="card-title">
+                  <Smartphone size={17} color="#38bdf8" />
+                  Celulares Pareados (Ed25519)
                 </div>
-                <span
-                  className={`pill ${
-                    m.status === "active" ? "pill-green" : "pill-muted"
-                  }`}
-                  style={{ padding: "3px 8px", fontSize: 10 }}
-                >
-                  {m.status === "active" ? "Ativo v1" : "Futuro"}
+                <button className="btn btn-primary" onClick={handleOpenPairing}>
+                  <QrCode size={15} />
+                  Parear Novo
+                </button>
+              </div>
+
+              {snapshot.trusted_devices.length === 0 ? (
+                <p style={{ fontSize: 13, color: "var(--text-muted)" }}>
+                  Nenhum celular pareado ainda. Clique em <strong>Parear Novo</strong> e
+                  escaneie o QR Code pelo app Android.
+                </p>
+              ) : (
+                <div className="device-list">
+                  {snapshot.trusted_devices.map((dev) => {
+                    const isOnline =
+                      connection.connected &&
+                      connection.device_id === dev.device_id;
+                    return (
+                      <div className="device-row" key={dev.device_id}>
+                        <div className="device-meta">
+                          <strong>
+                            {dev.name}{" "}
+                            {isOnline && (
+                              <span style={{ color: "#4ade80", fontSize: 11 }}>
+                                • Online
+                              </span>
+                            )}
+                          </strong>
+                          <span>ID: {dev.device_id}</span>
+                        </div>
+                        <button
+                          className="btn btn-danger"
+                          style={{ padding: "6px 10px" }}
+                          onClick={() => handleRevoke(dev.device_id)}
+                          title="Revogar acesso deste dispositivo"
+                        >
+                          <Trash2 size={14} />
+                        </button>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </section>
+
+            <section className="card">
+              <div className="card-title">Segurança da Sessão</div>
+              <div className="stat-box">
+                <span className="stat-label">Identidade do PC</span>
+                <span className="stat-value mono">{snapshot.pc_fingerprint}</span>
+              </div>
+              <div className="stat-box">
+                <span className="stat-label">Cifra E2EE</span>
+                <span className="stat-value" style={{ fontSize: 13 }}>
+                  {connection.cipher_suite}
                 </span>
               </div>
-              <p>{m.description}</p>
-            </div>
-          ))}
-        </div>
-      </section>
+              <div className="stat-box">
+                <span className="stat-label">Endereço LAN</span>
+                <span className="stat-value mono">
+                  {snapshot.local_ip} (TCP {snapshot.tcp_port} / UDP {snapshot.udp_port})
+                </span>
+              </div>
+            </section>
+          </div>
+        )}
+
+        {/* SECTION 4: Ajustes de Áudio, VB-Cable & Telemetria */}
+        {section === "settings" && (
+          <div className="grid-two">
+            <section className="card">
+              <div className="card-header">
+                <div className="card-title">
+                  <Volume2 size={17} color="#38bdf8" />
+                  Saída de Áudio (Microfone Virtual)
+                </div>
+                <button
+                  className="btn btn-secondary"
+                  style={{ padding: "6px 10px" }}
+                  onClick={handleRefreshDevices}
+                  disabled={refreshingDevices}
+                >
+                  <RefreshCw size={14} />
+                </button>
+              </div>
+
+              <select
+                className="select-input"
+                value={audio.active_device ?? ""}
+                onChange={(e) => handleDeviceSelect(e.target.value)}
+              >
+                {snapshot.devices.map((dev) => (
+                  <option key={dev.name} value={dev.name}>
+                    {dev.is_virtual_cable ? "★ [Virtual] " : ""}
+                    {dev.name} ({dev.sample_rate} Hz)
+                  </option>
+                ))}
+              </select>
+
+              {audio.vb_cable_installed ? (
+                audio.is_virtual_cable && audio.is_optimal_rate ? (
+                  <div className="banner banner-ok">
+                    <CheckCircle2 size={16} style={{ flexShrink: 0, marginTop: 1 }} />
+                    <div>
+                      <strong>Cabo Virtual pronto em 48 kHz!</strong> No Discord,
+                      selecione <strong>CABLE Output</strong> como microfone.
+                    </div>
+                  </div>
+                ) : (
+                  <div className="banner banner-info">
+                    <AlertTriangle size={16} style={{ flexShrink: 0, marginTop: 1 }} />
+                    <div>
+                      Selecione <strong>CABLE Input</strong> em 48000 Hz para enviar a voz
+                      ao Discord com latência mínima.
+                    </div>
+                  </div>
+                )
+              ) : (
+                <div className="banner banner-warn">
+                  <AlertTriangle size={16} style={{ flexShrink: 0, marginTop: 1 }} />
+                  <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+                    <span>
+                      <strong>VB-Cable não detectado.</strong> Instale o driver gratuito
+                      VB-Cable e clique em atualizar.
+                    </span>
+                    <button
+                      className="btn btn-secondary"
+                      style={{ alignSelf: "flex-start", padding: "6px 12px" }}
+                      onClick={() =>
+                        invoke("open_external_url", {
+                          url: "https://vb-audio.com/Cable/",
+                        })
+                      }
+                    >
+                      <ExternalLink size={14} />
+                      Baixar VB-Cable Oficial
+                    </button>
+                  </div>
+                </div>
+              )}
+            </section>
+
+            <section className="card">
+              <div className="card-title">Ganho, Latência & Telemetria</div>
+
+              <div className="slider-group">
+                <div className="slider-label">
+                  <span>Ganho de Saída (Soft-Limiter ativo)</span>
+                  <strong className="mono">{Math.round(mic.gain * 100)}%</strong>
+                </div>
+                <input
+                  type="range"
+                  min={0}
+                  max={2.5}
+                  step={0.05}
+                  value={mic.gain}
+                  onChange={(e) => handleGainChange(parseFloat(e.target.value))}
+                />
+              </div>
+
+              <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+                <span className="stat-label">Perfil do Jitter Buffer</span>
+                <div className="latency-pills">
+                  {LATENCY_PROFILES.map((p) => (
+                    <button
+                      key={p.ms}
+                      className={`latency-btn ${
+                        mic.target_latency_ms === p.ms ? "active" : ""
+                      }`}
+                      onClick={() => handleLatencyChange(p.ms)}
+                    >
+                      <strong>{p.label}</strong>
+                      <span>{p.desc}</span>
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="telemetry-grid">
+                <div className="stat-box">
+                  <span className="stat-label">Ping</span>
+                  <span className="stat-value">
+                    {connection.connected ? `${connection.rtt_ms.toFixed(1)} ms` : "—"}
+                  </span>
+                </div>
+                <div className="stat-box">
+                  <span className="stat-label">Jitter</span>
+                  <span className="stat-value">
+                    {mic.streaming ? `${mic.jitter_ms.toFixed(1)} ms` : "—"}
+                  </span>
+                </div>
+                <div className="stat-box">
+                  <span className="stat-label">Buffer</span>
+                  <span className="stat-value">{mic.buffer_ms.toFixed(1)} ms</span>
+                </div>
+                <div className="stat-box">
+                  <span className="stat-label">Perda</span>
+                  <span className="stat-value">{mic.packet_loss_pct.toFixed(2)}%</span>
+                </div>
+              </div>
+
+              <div className="device-row" style={{ marginTop: 4 }}>
+                <div className="device-meta">
+                  <strong>Minimizar para a bandeja (Tray)</strong>
+                  <span>Mantém o microfone ativo em 2º plano ao clicar no X</span>
+                </div>
+                <label style={{ display: "flex", alignItems: "center", gap: 8, cursor: "pointer" }}>
+                  <input
+                    type="checkbox"
+                    checked={minimizeOnClose}
+                    onChange={async (e) => {
+                      const next = e.target.checked;
+                      setMinimizeOnClose(next);
+                      await invoke("set_minimize_to_tray_on_close", { enabled: next }).catch(() => {});
+                    }}
+                    style={{ width: 18, height: 18, accentColor: "#10b981" }}
+                  />
+                </label>
+              </div>
+            </section>
+          </div>
+        )}
+      </main>
 
       {/* QR Pairing Modal */}
       {pairing && (
         <div className="modal-backdrop" onClick={handleClosePairing}>
           <div className="modal-card" onClick={(e) => e.stopPropagation()}>
-            <div
-              className="card-header"
-              style={{ width: "100%", marginBottom: 4 }}
-            >
+            <div className="card-header" style={{ width: "100%", marginBottom: 4 }}>
               <div className="card-title" style={{ fontSize: 16 }}>
                 <QrCode size={18} color="#38bdf8" />
                 Parear Novo Android
@@ -599,15 +720,8 @@ export default function App() {
               </button>
             </div>
 
-            <p
-              style={{
-                fontSize: 13,
-                color: "var(--text-muted)",
-                textAlign: "center",
-              }}
-            >
-              Abra o app <strong>AI Sync</strong> no Android conectado ao mesmo
-              Wi-Fi e aponte a câmera para o QR Code abaixo:
+            <p style={{ fontSize: 13, color: "var(--text-muted)", textAlign: "center" }}>
+              Abra o <strong>AI Sync</strong> no Android no mesmo Wi-Fi e escaneie o QR Code:
             </p>
 
             <div
@@ -616,9 +730,7 @@ export default function App() {
             />
 
             <div className="pin-box">
-              <span className="stat-label">
-                Ou conecte manualmente digitando IP e PIN de 6 dígitos:
-              </span>
+              <span className="stat-label">Ou conecte manualmente com IP e PIN:</span>
               <span className="pin-digits">{pairing.pin}</span>
               <span className="mono" style={{ fontSize: 12, color: "#cbd5e1" }}>
                 IP: {pairing.ip} • Porta TCP: {pairing.tcp_port}
@@ -634,9 +746,7 @@ export default function App() {
               }}
             >
               <span className="stat-label">
-                {pairingLeft > 0
-                  ? `Expira em ${pairingLeft}s • Criptografia E2EE`
-                  : "Código expirado"}
+                {pairingLeft > 0 ? `Expira em ${pairingLeft}s` : "Código expirado"}
               </span>
               <button className="btn btn-secondary" onClick={handleOpenPairing}>
                 <RefreshCw size={14} />

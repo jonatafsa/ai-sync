@@ -11,10 +11,10 @@ $env:PATH = "$jdk\bin;$gradleBin;$env:PATH"
 Push-Location "$PSScriptRoot\android"
 try {
     Write-Host "==> Executando testes unitários Kotlin (criptografia)..." -ForegroundColor Cyan
-    & "$gradleBin\gradle.bat" testDebugUnitTest --info | Select-String "VECTOR_|BUILD|FAILED|PASSED"
+    & "$gradleBin\gradle.bat" testDebugUnitTest --no-daemon --max-workers=2
 
     Write-Host "==> Compilando APK Debug..." -ForegroundColor Cyan
-    & "$gradleBin\gradle.bat" assembleDebug
+    & "$gradleBin\gradle.bat" assembleDebug --no-daemon --max-workers=2
     Write-Host "==> Concluído! APK em: $PSScriptRoot\android\app\build\outputs\apk\debug\app-debug.apk" -ForegroundColor Green
 } finally {
     Pop-Location

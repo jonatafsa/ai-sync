@@ -83,3 +83,49 @@ export interface PairingPayloadView {
   pc_name: string;
   expires_in_secs: number;
 }
+
+export type GalleryKind = "all" | "image" | "video";
+
+export interface GalleryItem {
+  id: string;
+  name: string;
+  mime: string;
+  size_bytes: number;
+  date_added_ms: number;
+  width: number;
+  height: number;
+  duration_ms: number | null;
+  thumb_b64: string | null;
+}
+
+export interface GalleryListEvent {
+  items: GalleryItem[];
+  total: number;
+  offset: number;
+  limit: number;
+}
+
+export interface GalleryProgressEvent {
+  transfer_id: string;
+  direction: "download" | "upload";
+  name: string;
+  received_bytes: number;
+  total_bytes: number | null;
+  percent: number;
+}
+
+export interface GalleryDoneEvent {
+  transfer_id: string;
+  direction: "download" | "upload";
+  name: string;
+  saved_path: string | null;
+  size_bytes: number;
+  sha256_hex: string | null;
+}
+
+export interface GalleryErrorEvent {
+  transfer_id: string | null;
+  direction: "download" | "upload" | null;
+  name: string | null;
+  message: string;
+}

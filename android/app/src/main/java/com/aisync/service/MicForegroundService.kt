@@ -16,7 +16,8 @@ import androidx.core.app.NotificationCompat
 import com.aisync.data.DeviceStore
 import com.aisync.data.PairedPc
 import com.aisync.modules.CameraModuleStub
-import com.aisync.modules.GalleryModuleStub
+import com.aisync.modules.GalleryModule
+import com.aisync.modules.GalleryTransferState
 import com.aisync.modules.MicModule
 import com.aisync.modules.SyncModule
 import com.aisync.net.ActiveSession
@@ -37,6 +38,8 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import org.json.JSONObject
+import java.util.concurrent.atomic.AtomicLong
+import kotlin.math.abs
 
 enum class ConnectionPhase {
     DISCONNECTED,
@@ -56,9 +59,12 @@ data class ServiceUiState(
     val echoCancellation: Boolean = true,
     val vuLevel: Float = 0f,
     val rttMs: Float = 0f,
+    val jitterMs: Float = 0f,
     val statusMessage: String? = null,
     val errorMessage: String? = null,
-    val pairedPcs: List<PairedPc> = emptyList()
+    val pairedPcs: List<PairedPc> = emptyList(),
+    val galleryTransfer: GalleryTransferState? = null,
+    val lastReceivedFile: String? = null
 )
 
 object ServiceStateHolder {
@@ -75,6 +81,7 @@ class MicForegroundService : Service() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private lateinit var store: DeviceStore
     private lateinit var micModule: MicModule
+    private lateinit var galleryModule: GalleryModule
     private lateinit var modules: Map<String, SyncModule>
 
     private var wakeLock: PowerManager.WakeLock? = null
@@ -89,9 +96,11 @@ class MicForegroundService : Service() {
     @Volatile
     private var userRequestedDisconnect = false
 
+    private val sessionGeneration = AtomicLong(0L)
+
     override fun onCreate() {
         super.onCreate()
-        store = DeviceStore(applicationContext)
+        store = DeviceStore.getInstance(applicationContext)
         micModule = MicModule(
             onVuLevel = { vu ->
                 ServiceStateHolder.update { it.copy(vuLevel = vu) }
@@ -101,12 +110,22 @@ class MicForegroundService : Service() {
                 updateNotification()
             }
         )
+        galleryModule = GalleryModule(
+            context = applicationContext,
+            scope = scope,
+            sendEvent = { json -> sendControlBlocking(json) },
+            onTransferState = { transfer ->
+                ServiceStateHolder.update { it.copy(galleryTransfer = transfer) }
+            },
+            onReceivedNotice = { savedName ->
+                ServiceStateHolder.update { it.copy(lastReceivedFile = savedName) }
+            }
+        )
         val cam = CameraModuleStub()
-        val gal = GalleryModuleStub()
         modules = mapOf(
             micModule.id to micModule,
-            cam.id to cam,
-            gal.id to gal
+            galleryModule.id to galleryModule,
+            cam.id to cam
         )
         ServiceStateHolder.update { it.copy(pairedPcs = store.getPairedPcs()) }
         createNotificationChannel()
@@ -115,6 +134,7 @@ class MicForegroundService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
             ACTION_PAIR_QR -> {
+                startForegroundWithMicType()
                 val raw = intent.getStringExtra(EXTRA_QR_JSON)
                 if (!raw.isNullOrBlank()) {
                     try {
@@ -122,20 +142,33 @@ class MicForegroundService : Service() {
                         startSession(ConnectMode.PairQr(qr))
                     } catch (e: Exception) {
                         ServiceStateHolder.update {
-                            it.copy(errorMessage = "QR Code inválido: ${e.message}")
+                            it.copy(
+                                phase = ConnectionPhase.DISCONNECTED,
+                                errorMessage = "QR Code inválido: ${e.message}"
+                            )
                         }
+                        stopForeground(STOP_FOREGROUND_REMOVE)
+                        stopSelf()
                     }
+                } else {
+                    stopForeground(STOP_FOREGROUND_REMOVE)
+                    stopSelf()
                 }
             }
             ACTION_PAIR_PIN -> {
+                startForegroundWithMicType()
                 val ip = intent.getStringExtra(EXTRA_IP) ?: ""
                 val port = intent.getIntExtra(EXTRA_TCP_PORT, 47890)
                 val pin = intent.getStringExtra(EXTRA_PIN) ?: ""
                 if (ip.isNotBlank() && pin.length == 6) {
                     startSession(ConnectMode.PairPin(ip, port, pin))
+                } else {
+                    stopForeground(STOP_FOREGROUND_REMOVE)
+                    stopSelf()
                 }
             }
             ACTION_CONNECT_PC -> {
+                startForegroundWithMicType()
                 val pcId = intent.getStringExtra(EXTRA_PC_ID)
                 val pcs = store.getPairedPcs()
                 val target = pcs.firstOrNull { it.pcId == pcId } ?: pcs.firstOrNull()
@@ -143,8 +176,13 @@ class MicForegroundService : Service() {
                     startSession(ConnectMode.Reconnect(target))
                 } else {
                     ServiceStateHolder.update {
-                        it.copy(errorMessage = "Nenhum PC pareado. Escaneie o QR Code primeiro.")
+                        it.copy(
+                            phase = ConnectionPhase.DISCONNECTED,
+                            errorMessage = "Nenhum PC pareado. Escaneie o QR Code primeiro."
+                        )
                     }
+                    stopForeground(STOP_FOREGROUND_REMOVE)
+                    stopSelf()
                 }
             }
             ACTION_TOGGLE_MUTE -> {
@@ -231,6 +269,7 @@ class MicForegroundService : Service() {
     }
 
     private fun startSession(initialMode: ConnectMode) {
+        val myGen = sessionGeneration.incrementAndGet()
         userRequestedDisconnect = false
         sessionJob?.cancel()
         cleanupActiveConnection()
@@ -240,132 +279,128 @@ class MicForegroundService : Service() {
 
         sessionJob = scope.launch {
             var currentMode: ConnectMode = initialMode
-            var pairedPcForReconnect: PairedPc? =
-                (initialMode as? ConnectMode.Reconnect)?.pc
+            var mySession: ActiveSession? = null
 
-            while (isActive && !userRequestedDisconnect) {
-                var mySession: ActiveSession? = null
+            ServiceStateHolder.update {
+                it.copy(
+                    phase = ConnectionPhase.CONNECTING,
+                    errorMessage = null,
+                    statusMessage = "Estabelecendo túnel E2EE..."
+                )
+            }
+            updateNotification()
+
+            try {
+                // For reconnects, discover PC on LAN first in case DHCP changed its IP
+                if (currentMode is ConnectMode.Reconnect) {
+                    val wanted = currentMode.pc
+                    val discovered = AiSyncNetwork.discoverLanPcs(800)
+                    val match = discovered.firstOrNull { it.pcPubB64 == wanted.pcPubB64 }
+                    if (match != null && (match.ip != wanted.lastIp || match.tcpPort != wanted.tcpPort)) {
+                        val updated = wanted.copy(
+                            lastIp = match.ip,
+                            tcpPort = match.tcpPort,
+                            udpPort = match.udpPort,
+                            pcName = match.pcName
+                        )
+                        store.savePairedPc(updated)
+                        currentMode = ConnectMode.Reconnect(updated)
+                    }
+                }
+
+                val identity = store.getOrCreateIdentity()
+                val session = AiSyncNetwork.connectAndHandshake(identity, currentMode)
+                if (sessionGeneration.get() != myGen || userRequestedDisconnect) {
+                    try {
+                        session.socket.close()
+                    } catch (_: Exception) {
+                    }
+                    return@launch
+                }
+
+                mySession = session
+                activeSession = session
+                store.savePairedPc(session.pairedPc)
+
+                micModule.setMuted(session.initialMuted)
                 ServiceStateHolder.update {
                     it.copy(
-                        phase = if (pairedPcForReconnect != null && it.phase == ConnectionPhase.RECONNECTING) {
-                            ConnectionPhase.RECONNECTING
-                        } else {
-                            ConnectionPhase.CONNECTING
-                        },
+                        phase = ConnectionPhase.CONNECTED,
+                        connectedPcName = session.pairedPc.pcName,
+                        connectedIp = session.pairedPc.lastIp,
+                        sessionIdHex = session.sessionIdHex,
+                        muted = session.initialMuted,
+                        rttMs = 0f,
+                        jitterMs = 0f,
+                        statusMessage = "Conectado com criptografia E2EE",
                         errorMessage = null,
-                        statusMessage = "Estabelecendo túnel E2EE..."
+                        pairedPcs = store.getPairedPcs()
                     )
                 }
                 updateNotification()
 
-                try {
-                    // For reconnects, try LAN discovery first in case PC IP changed via DHCP
-                    if (currentMode is ConnectMode.Reconnect) {
-                        val wanted = currentMode.pc
-                        val discovered = AiSyncNetwork.discoverLanPcs(700)
-                        val match = discovered.firstOrNull { it.pcPubB64 == wanted.pcPubB64 }
-                        if (match != null && match.ip != wanted.lastIp) {
-                            val updated = wanted.copy(
-                                lastIp = match.ip,
-                                tcpPort = match.tcpPort,
-                                udpPort = match.udpPort,
-                                pcName = match.pcName
-                            )
-                            store.savePairedPc(updated)
-                            currentMode = ConnectMode.Reconnect(updated)
-                        }
+                // Notify PC that Mic module is starting
+                sendEncryptedFrame(
+                    session,
+                    JSONObject().apply {
+                        put("type", "module_cmd")
+                        put("module", "mic")
+                        put("cmd", "start")
+                        put("sample_rate", MicModule.SAMPLE_RATE)
+                        put("channels", 1)
+                        put("frame_ms", MicModule.FRAME_MS)
                     }
+                )
 
-                    val identity = store.getOrCreateIdentity()
-                    val session = AiSyncNetwork.connectAndHandshake(identity, currentMode)
-                    mySession = session
-                    activeSession = session
-                    store.savePairedPc(session.pairedPc)
-                    pairedPcForReconnect = session.pairedPc
+                // Start ultra-low-latency UDP audio thread
+                micModule.startStreaming(
+                    targetIp = session.pairedPc.lastIp,
+                    targetUdpPort = session.pairedPc.udpPort,
+                    mediaCipher = session.mediaCipher
+                )
 
-                    micModule.setMuted(session.initialMuted)
+                // Run encrypted control loop; if PC disconnects or closes, exit cleanly!
+                runControlLoop(session)
+
+                if (sessionGeneration.get() == myGen) {
                     ServiceStateHolder.update {
                         it.copy(
-                            phase = ConnectionPhase.CONNECTED,
-                            connectedPcName = session.pairedPc.pcName,
-                            connectedIp = session.pairedPc.lastIp,
-                            sessionIdHex = session.sessionIdHex,
-                            muted = session.initialMuted,
-                            statusMessage = "Conectado com criptografia E2EE",
-                            errorMessage = null,
-                            pairedPcs = store.getPairedPcs()
+                            phase = ConnectionPhase.DISCONNECTED,
+                            connectedPcName = null,
+                            connectedIp = null,
+                            sessionIdHex = null,
+                            vuLevel = 0f,
+                            rttMs = 0f,
+                            jitterMs = 0f,
+                            statusMessage = if (userRequestedDisconnect) null else "Desconectado pelo PC"
                         )
                     }
-                    updateNotification()
-
-                    // Notify PC that Mic module is starting
-                    sendEncryptedFrame(
-                        session,
-                        JSONObject().apply {
-                            put("type", "module_cmd")
-                            put("module", "mic")
-                            put("cmd", "start")
-                            put("sample_rate", MicModule.SAMPLE_RATE)
-                            put("channels", 1)
-                            put("frame_ms", MicModule.FRAME_MS)
-                        }
-                    )
-
-                    // Start ultra-low-latency UDP audio thread
-                    micModule.startStreaming(
-                        targetIp = session.pairedPc.lastIp,
-                        targetUdpPort = session.pairedPc.udpPort,
-                        mediaCipher = session.mediaCipher
-                    )
-
-                    // Run encrypted control loop (blocks until socket closes or disconnect)
-                    runControlLoop(session)
-                } catch (e: Exception) {
+                }
+            } catch (e: Exception) {
+                if (sessionGeneration.get() == myGen && !userRequestedDisconnect) {
+                    val wasConnected = mySession != null
                     val msg = e.message ?: "Falha na conexão Wi-Fi"
-                    val isFatalAuthError = msg.contains("não autorizado", ignoreCase = true) ||
-                        msg.contains("pareie novamente", ignoreCase = true) ||
-                        msg.contains("expirada", ignoreCase = true) ||
-                        msg.contains("inválid", ignoreCase = true) ||
-                        msg.contains("identidade", ignoreCase = true)
-
-                    // Stop immediately on pairing/auth errors or user disconnect so we never loop blindly
-                    if (pairedPcForReconnect == null || userRequestedDisconnect || isFatalAuthError) {
-                        ServiceStateHolder.update {
-                            it.copy(
-                                phase = ConnectionPhase.DISCONNECTED,
-                                errorMessage = msg,
-                                statusMessage = null,
-                                vuLevel = 0f,
-                                rttMs = 0f
-                            )
-                        }
-                        break
-                    } else {
-                        ServiceStateHolder.update {
-                            it.copy(
-                                phase = ConnectionPhase.RECONNECTING,
-                                errorMessage = "Tentando reconectar: $msg",
-                                statusMessage = "Reconectando a ${pairedPcForReconnect.pcName}...",
-                                vuLevel = 0f
-                            )
-                        }
-                        updateNotification()
+                    ServiceStateHolder.update {
+                        it.copy(
+                            phase = ConnectionPhase.DISCONNECTED,
+                            connectedPcName = null,
+                            connectedIp = null,
+                            sessionIdHex = null,
+                            errorMessage = if (wasConnected) null else msg,
+                            statusMessage = if (wasConnected) "Conexão encerrada pelo PC" else null,
+                            vuLevel = 0f,
+                            rttMs = 0f,
+                            jitterMs = 0f
+                        )
                     }
-                } finally {
-                    cleanupSession(mySession)
                 }
-
-                if (userRequestedDisconnect || pairedPcForReconnect == null) {
-                    break
+            } finally {
+                cleanupSession(mySession)
+                if (sessionGeneration.get() == myGen) {
+                    releaseLocks()
+                    stopForeground(STOP_FOREGROUND_REMOVE)
+                    stopSelf()
                 }
-                currentMode = ConnectMode.Reconnect(pairedPcForReconnect)
-                delay(2000)
-            }
-
-            if (!isActive || userRequestedDisconnect || ServiceStateHolder.state.value.phase == ConnectionPhase.DISCONNECTED) {
-                releaseLocks()
-                stopForeground(STOP_FOREGROUND_REMOVE)
-                stopSelf()
             }
         }
     }
@@ -412,7 +447,9 @@ class MicForegroundService : Service() {
                             val rtt = ((System.nanoTime() / 1000L) - sentUs).coerceAtLeast(0L) / 1000f
                             ServiceStateHolder.update { st ->
                                 val smoothed = if (st.rttMs <= 0.05f) rtt else st.rttMs * 0.7f + rtt * 0.3f
-                                st.copy(rttMs = smoothed)
+                                val delta = abs(rtt - smoothed)
+                                val jitter = if (st.jitterMs <= 0.01f) delta else st.jitterMs * 0.75f + delta * 0.25f
+                                st.copy(rttMs = smoothed, jitterMs = jitter)
                             }
                         }
                     }
@@ -446,6 +483,14 @@ class MicForegroundService : Service() {
         AiSyncNetwork.writeFrame(session.output, enc)
     }
 
+    private fun sendControlBlocking(json: JSONObject) {
+        val session = activeSession ?: return
+        try {
+            sendEncryptedFrame(session, json)
+        } catch (_: Exception) {
+        }
+    }
+
     private fun sendControlAsync(json: JSONObject) {
         val session = activeSession ?: return
         scope.launch {
@@ -460,6 +505,7 @@ class MicForegroundService : Service() {
         if (expected == null) return
         if (activeSession === expected) {
             micModule.stop()
+            galleryModule.stop()
             activeSession = null
         }
         try {
@@ -470,6 +516,7 @@ class MicForegroundService : Service() {
 
     private fun cleanupActiveConnection() {
         micModule.stop()
+        galleryModule.stop()
         val s = activeSession
         activeSession = null
         if (s != null) {
@@ -481,6 +528,7 @@ class MicForegroundService : Service() {
     }
 
     private fun disconnectAndStop() {
+        val myGen = sessionGeneration.incrementAndGet()
         userRequestedDisconnect = true
         val s = activeSession
         scope.launch {
@@ -498,21 +546,32 @@ class MicForegroundService : Service() {
             }
             cleanupActiveConnection()
             sessionJob?.cancel()
-            releaseLocks()
-            ServiceStateHolder.update {
-                it.copy(
-                    phase = ConnectionPhase.DISCONNECTED,
-                    connectedPcName = null,
-                    connectedIp = null,
-                    sessionIdHex = null,
-                    vuLevel = 0f,
-                    rttMs = 0f,
-                    statusMessage = null
-                )
+            if (sessionGeneration.get() == myGen) {
+                releaseLocks()
+                ServiceStateHolder.update {
+                    it.copy(
+                        phase = ConnectionPhase.DISCONNECTED,
+                        connectedPcName = null,
+                        connectedIp = null,
+                        sessionIdHex = null,
+                        vuLevel = 0f,
+                        rttMs = 0f,
+                        jitterMs = 0f,
+                        statusMessage = null
+                    )
+                }
+                stopForeground(STOP_FOREGROUND_REMOVE)
+                stopSelf()
             }
-            stopForeground(STOP_FOREGROUND_REMOVE)
-            stopSelf()
         }
+    }
+
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        // Keep running if connected (background mic with screen off), otherwise stop cleanly
+        if (ServiceStateHolder.state.value.phase != ConnectionPhase.CONNECTED) {
+            disconnectAndStop()
+        }
+        super.onTaskRemoved(rootIntent)
     }
 
     private fun createNotificationChannel() {

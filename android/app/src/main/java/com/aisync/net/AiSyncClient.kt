@@ -237,7 +237,7 @@ object AiSyncNetwork {
                     val cMac = AiSyncCrypto.computePairMac(pairingKey, "CLIENT", t1)
                     put("client_pair_mac", AiSyncCrypto.b64Encode(cMac))
                 }
-                put("modules", JSONArray().put("mic"))
+                put("modules", JSONArray().put("mic").put("gallery"))
             }
             writeFrame(output, clientAuth.toString().toByteArray(Charsets.UTF_8))
 
@@ -252,8 +252,8 @@ object AiSyncNetwork {
             val ready = JSONObject(String(readyPt, Charsets.UTF_8))
             require(ready.optString("type") == "ready") { "Esperado frame criptografado 'ready'" }
 
-            // Switch to normal operation timeout (heartbeats come every 1s)
-            socket.soTimeout = 15_000
+            // Tight read timeout (5s; PC pings every 1s) so disconnecting PC auto-disconnects phone fast
+            socket.soTimeout = 5_000
 
             val pairedPc = PairedPc(
                 pcId = AiSyncCrypto.fingerprintOf(serverPub),

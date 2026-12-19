@@ -194,4 +194,170 @@ Offset  Size  Campo
 ### Canais Reservados (Futuro)
 - `0x02` — **Câmera**: frames H.264/HEVC fragmentados com cabeçalho de sub-pacote.
 - `0x03` — **Áudio de Retorno**: PC → Celular (ex: usar fone no celular para ouvir o PC).
-- **Galeria / Arquivos**: trafega pelo canal TCP criptografado com comandos `module_cmd` (`module: "gallery"`) + frames binários de chunks.
+
+---
+
+## 6. Módulo Galeria & Arquivos (`gallery`, v1)
+
+O módulo `gallery` opera integralmente sobre o **canal de controle TCP criptografado** (`ChaCha20-Poly1305` com frames JSON prefixados por tamanho), garantindo confidencialidade, autenticidade e entrega ordenada sem abrir novas portas.
+
+> **Decisão de design (Base64 em rede local):** Os chunks binários de até **256 KiB** são codificados em Base64 (`data_b64`, ~342 KiB por frame JSON, bem abaixo do limite de 16 MiB). Em Wi-Fi local (5 GHz / LAN), o overhead de ~33% do Base64 é amplamente compensado pela simplicidade de reutilizar exatamente o mesmo framing JSON criptografado, sem estado de multiplexação binária e sem risco de dessincronizar o canal de controle (ping/pong, mute do microfone, cancelamentos).
+
+### 6.1 Listagem da Galeria (PC → Android → PC)
+- **PC → Android** (`module_cmd`):
+```json
+{
+  "type": "module_cmd",
+  "module": "gallery",
+  "cmd": "list",
+  "offset": 0,
+  "limit": 40,
+  "kind": "all"
+}
+```
+  `kind`: `"image"`, `"video"` ou `"all"`.
+
+- **Android → PC** (`module_event`):
+```json
+{
+  "type": "module_event",
+  "module": "gallery",
+  "event": "gallery_list",
+  "items": [
+    {
+      "id": "image:1024",
+      "name": "IMG_20261218.jpg",
+      "mime": "image/jpeg",
+      "size_bytes": 2481920,
+      "date_added_ms": 1797600000000,
+      "width": 4000,
+      "height": 3000,
+      "duration_ms": null,
+      "thumb_b64": "<JPEG ~256px em base64 ou null>"
+    }
+  ],
+  "total": 152,
+  "offset": 0,
+  "limit": 40
+}
+```
+  - `duration_ms` é preenchido apenas para vídeos (`null` para imagens).
+  - Se a miniatura falhar para algum item, `thumb_b64` é `null` sem interromper a listagem.
+
+### 6.2 Download (Android → PC)
+1. **PC → Android** (`module_cmd`):
+```json
+{
+  "type": "module_cmd",
+  "module": "gallery",
+  "cmd": "download",
+  "id": "image:1024",
+  "transfer_id": "550e8400-e29b-41d4-a716-446655440000"
+}
+```
+2. **Android → PC** (`module_event`, repetido por chunk de até 256 KiB):
+```json
+{
+  "type": "module_event",
+  "module": "gallery",
+  "event": "gallery_chunk",
+  "transfer_id": "550e8400-e29b-41d4-a716-446655440000",
+  "seq": 0,
+  "data_b64": "<base64 dos bytes crus>",
+  "eof": false
+}
+```
+  - `seq` inicia em `0` e incrementa `+1` por chunk. Duplicados são ignorados; `seq` fora de ordem encerra a transferência com erro.
+3. **Android → PC** (`module_event`, conclusão):
+```json
+{
+  "type": "module_event",
+  "module": "gallery",
+  "event": "gallery_done",
+  "transfer_id": "550e8400-e29b-41d4-a716-446655440000",
+  "sha256_hex": "<64 hex chars>",
+  "size_bytes": 2481920
+}
+```
+  - O PC valida o SHA-256 calculado incrementalmente; se conferir, renomeia o `.part` para o arquivo final em `Downloads/AI Sync` (resolvendo colisões com ` (1)`, ` (2)`). Se divergir, apaga o `.part` e notifica erro.
+
+### 6.3 Envio / Upload (PC → Android)
+1. **PC → Android** (`module_cmd`):
+```json
+{
+  "type": "module_cmd",
+  "module": "gallery",
+  "cmd": "upload_start",
+  "transfer_id": "770e8400-e29b-41d4-a716-446655440000",
+  "name": "documento.pdf",
+  "mime": "application/pdf",
+  "size_bytes": 512000,
+  "sha256_hex": "<64 hex chars>"
+}
+```
+2. **Android → PC** (`module_event`, pronto ou erro):
+```json
+{
+  "type": "module_event",
+  "module": "gallery",
+  "event": "gallery_upload_ready",
+  "transfer_id": "770e8400-e29b-41d4-a716-446655440000"
+}
+```
+3. **PC → Android** (`module_cmd`, chunks de até 256 KiB):
+```json
+{
+  "type": "module_cmd",
+  "module": "gallery",
+  "cmd": "gallery_chunk",
+  "transfer_id": "770e8400-e29b-41d4-a716-446655440000",
+  "seq": 0,
+  "data_b64": "<base64 dos bytes crus>",
+  "eof": false
+}
+```
+4. **PC → Android** (`module_cmd`, fim do envio):
+```json
+{
+  "type": "module_cmd",
+  "module": "gallery",
+  "cmd": "gallery_done",
+  "transfer_id": "770e8400-e29b-41d4-a716-446655440000"
+}
+```
+5. **Android → PC** (`module_event`, após verificar SHA-256 e publicar no MediaStore):
+```json
+{
+  "type": "module_event",
+  "module": "gallery",
+  "event": "gallery_upload_done",
+  "transfer_id": "770e8400-e29b-41d4-a716-446655440000",
+  "saved_uri": "content://media/external/downloads/42",
+  "name": "documento.pdf"
+}
+```
+  - Destinos no Android: imagens em `Pictures/AI Sync`, vídeos em `Movies/AI Sync`, demais arquivos em `Download/AI Sync` (MediaStore Downloads na API 29+ com fallback para Downloads do app em API 26–28). Colisões recebem ` (1)`, ` (2)`.
+
+### 6.4 Cancelamento e Erros (Bidirecional)
+- **Cancelamento (PC → Android)**:
+```json
+{
+  "type": "module_cmd",
+  "module": "gallery",
+  "cmd": "cancel",
+  "transfer_id": "550e8400-e29b-41d4-a716-446655440000"
+}
+```
+  Válido tanto para downloads (`Android → PC`) quanto para uploads (`PC → Android`). Limpa arquivos temporários e interrompe o streaming entre chunks.
+- **Erro (Android → PC)**:
+```json
+{
+  "type": "module_event",
+  "module": "gallery",
+  "event": "gallery_error",
+  "transfer_id": "550e8400-e29b-41d4-a716-446655440000",
+  "message": "Permissão de acesso à galeria negada no celular."
+}
+```
+  `transfer_id` é opcional (pode ser `null` em erros de listagem/permissão).
+
